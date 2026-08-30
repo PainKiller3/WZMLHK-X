@@ -281,6 +281,7 @@ DEFAULT_DESP = {
     "STATUS_LIMIT": "Number of status messages to show. Default: 10.",
     "STATUS_UPDATE_INTERVAL": "Status message refresh interval in seconds. Default: 15.",
     "STOP_DUPLICATE": "Stop if file/folder already exists in GDrive/Rclone destination. Default: False.",
+    "STOP_DUPLICATE_MIN_SIZE": "Minimum size in MB to enforce stop duplicate check (e.g. 100 to skip files < 100MB). 0 = check all sizes. Default: 0.",
     "STREAMWISH_API": "StreamWish API key for uploads.",
     "SUDO_USERS": "User IDs with sudo access. Space-separated.",
     "TELEGRAM_API": "Telegram API ID from my.telegram.org.",
