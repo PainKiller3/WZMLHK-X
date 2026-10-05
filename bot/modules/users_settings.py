@@ -379,6 +379,7 @@ async def get_user_settings(from_user, stype="main"):
                 "STOP_DUPLICATE",
                 "DEFAULT_UPLOAD",
                 "SMART_AUTORENAME",
+                "ONLY_LEECH_DUMP",
             ]
         ):
             buttons.data_button(
@@ -561,6 +562,18 @@ async def get_user_settings(from_user, stype="main"):
                 "Enable Smart Autorename", f"userset {user_id} tog SMART_AUTORENAME t"
             )
             smart_autorename = "Disabled"
+
+        if user_dict.get("ONLY_LEECH_DUMP", False):
+            buttons.data_button(
+                "Disable Only Leech Dump", f"userset {user_id} tog ONLY_LEECH_DUMP f"
+            )
+            only_leech_dump = "Enabled"
+        else:
+            buttons.data_button(
+                "Enable Only Leech Dump", f"userset {user_id} tog ONLY_LEECH_DUMP t"
+            )
+            only_leech_dump = "Disabled"
+
         if (
             TgClient.IS_PREMIUM_USER
             and user_dict.get("USER_TRANSMISSION", False)
@@ -638,6 +651,7 @@ async def get_user_settings(from_user, stype="main"):
 ┠ Leech Suffix → <code>{escape(lsuffix)}</code>
 ┠ Leech Caption → <code>{escape(lcap)}</code>
 ┠ Leech Destination → <code>{leech_dest}</code>
+┠ Only Leech Dump → <b>{only_leech_dump}</b>
 ┠ Leech by <b>{leech_method}</b> session
 ┠ Mixed Leech → <b>{hybrid_leech}</b>
 ┠ Thumbnail Layout → <b>{thumb_layout}</b>
