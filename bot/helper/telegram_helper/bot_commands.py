@@ -20,6 +20,7 @@ class BotCommands:
         "SeedrClean": ["seedrclean", "sclean", "seedrdel"],
         "YtdlLeech": ["ytdlleech", "yl"],
         "NzbLeech": ["nzbleech", "nl"],
+        "Sleech": ["sleech", "stremio", "slch"],
         "Clone": ["clone", "cl"],
         "Count": "count",
         "Delete": "del",
