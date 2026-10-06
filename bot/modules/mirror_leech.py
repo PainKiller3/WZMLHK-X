@@ -6,10 +6,13 @@ from html import escape
 from aiofiles.os import path as aiopath, remove as aioremove
 from bot.core.config_manager import Config
 
+from pyrogram.enums import ButtonStyle
+
 from .. import (
     DOWNLOAD_DIR,
     LOGGER,
     bot_loop,
+    bot_cache,
     task_dict_lock,
     user_data,
     blacklisted_keywords,
@@ -90,6 +93,7 @@ class Mirror(TaskListener):
         message,
         is_qbit=False,
         is_leech=False,
+        is_stremio=False,
         is_jd=False,
         is_nzb=False,
         is_seedr=False,
@@ -113,6 +117,7 @@ class Mirror(TaskListener):
         super().__init__()
         self.is_qbit = is_qbit
         self.is_leech = is_leech
+        self.is_stremio = is_stremio
         self.is_jd = is_jd
         self.is_nzb = is_nzb
         self.is_seedr = is_seedr
@@ -155,6 +160,7 @@ class Mirror(TaskListener):
             "-m": "",
             "-meta": "",
             "-up": "",
+            "-ud": "",
             "-rcf": "",
             "-au": "",
             "-ap": "",
@@ -198,6 +204,7 @@ class Mirror(TaskListener):
         self.name = args["-n"]
         self.custom_name = args["-n"]
         self.up_dest = args["-up"]
+        self.dump_dest = args["-ud"]
         self.rc_flags = args["-rcf"]
         self.link = args["link"]
         self.compress = args["-z"]
@@ -446,6 +453,11 @@ class Mirror(TaskListener):
             await delete_links(self.message)
             return
 
+        if self.is_cancelled:
+            await self.remove_from_same_dir()
+            await delete_links(self.message)
+            return
+
         self._set_mode_engine()
 
         if (
@@ -576,6 +588,15 @@ async def leech(client, message):
         await message.reply("The Leech command is currently disabled.")
         return
     bot_loop.create_task(Mirror(client, message, is_leech=True).new_event())
+
+
+async def stremio_leech(client, message):
+    if Config.DISABLE_LEECH:
+        await message.reply("The Leech command is currently disabled.")
+        return
+    bot_loop.create_task(
+        Mirror(client, message, is_leech=True, is_stremio=True).new_event()
+    )
 
 
 async def qb_leech(client, message):
@@ -1181,6 +1202,61 @@ async def seedrcancel_cb(client, query):
 
     message = query.message
     reply_to = message.reply_to_message
-    await edit_message(message, "<b>Seedr Cloud Download Cancelled by User!</b>")
     await sleep(3)
     await delete_message(message, reply_to)
+
+
+@new_task
+async def confirm_dump_chat(_, query):
+    user_id = query.from_user.id
+    data = query.data.split()
+    cmd_user_id = int(data[1])
+    if user_id != cmd_user_id and not await CustomFilters.sudo("", query):
+        await query.answer("This task is not for you!", show_alert=True)
+        return
+    msg_id = int(data[2])
+    cache_key = f"sdump_{msg_id}"
+    if cache_key not in bot_cache:
+        await query.answer("Session Expired", show_alert=True)
+        return
+    action = data[3]
+    if action == "scancel":
+        bot_cache[cache_key][2] = True
+        await query.answer("Cancelled!")
+        return
+    if action == "sdone":
+        bot_cache[cache_key][1] = True
+        await query.answer("Confirmed!")
+        return
+    await query.answer()
+    idx = int(action)
+    dump_chats = bot_cache[cache_key][4]
+    dump_names = list(dump_chats)
+    if 0 <= idx < len(dump_names):
+        selected_name = dump_names[idx]
+        bot_cache[cache_key][0] = dump_chats[selected_name]
+        buttons = ButtonMaker()
+        for i, name in enumerate(dump_names):
+            buttons.data_button(
+                f"{'✓️' if i == idx else ''} {name}",
+                f"sdump {user_id} {msg_id} {i}",
+            )
+        buttons.data_button(
+            "Cancel",
+            f"sdump {user_id} {msg_id} scancel",
+            position="footer",
+            style=ButtonStyle.DANGER,
+        )
+        buttons.data_button(
+            "Done (60)",
+            f"sdump {user_id} {msg_id} sdone",
+            position="footer",
+            style=ButtonStyle.SUCCESS,
+        )
+        await edit_message(
+            query.message,
+            f"<b>Select the dump chat for this task</b>\n\n"
+            f"<i><b>Dump Chat:</b></i> <code>{selected_name}</code>\n\n"
+            f"<b>Timeout:</b> 60 sec",
+            buttons.build_menu(3),
+        )
