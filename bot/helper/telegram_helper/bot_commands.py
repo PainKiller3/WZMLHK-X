@@ -20,6 +20,7 @@ class BotCommands:
         "JdLeech": ["jdleech", "jl"],
         "YtdlLeech": ["ytdlleech", "yl"],
         "NzbLeech": ["nzbleech", "nl"],
+        "Sleech": ["sleech", "stremio", "slch"],
         "SeedrLink": ["seedrlink", "slink", "srlink"],
         "SeedrClean": ["seedrclean", "sclean", "seedrdel"],
         "Clone": ["clone", "cl"],
