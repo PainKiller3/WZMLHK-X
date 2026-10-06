@@ -103,6 +103,7 @@ class Mirror(TaskListener):
         message,
         is_qbit=False,
         is_leech=False,
+        is_stremio=False,
         is_jd=False,
         is_nzb=False,
         is_seedr=False,
@@ -126,6 +127,7 @@ class Mirror(TaskListener):
         super().__init__()
         self.is_qbit = is_qbit
         self.is_leech = is_leech
+        self.is_stremio = is_stremio
         self.is_jd = is_jd
         self.is_nzb = is_nzb
         self.is_seedr = is_seedr
@@ -448,6 +450,11 @@ class Mirror(TaskListener):
             await delete_links(self.message)
             return
 
+        if self.is_cancelled:
+            await self.remove_from_same_dir()
+            await delete_links(self.message)
+            return
+
         if getattr(self, "is_staged_qbit", False):
             unsupported = []
             for enabled, label in (
@@ -691,6 +698,12 @@ async def nzb_mirror(client, message):
 
 async def leech(client, message):
     bot_loop.create_task(Mirror(client, message, is_leech=True).new_event())
+
+
+async def stremio_leech(client, message):
+    bot_loop.create_task(
+        Mirror(client, message, is_leech=True, is_stremio=True).new_event()
+    )
 
 
 async def qb_leech(client, message):

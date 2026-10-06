@@ -37,6 +37,7 @@ from .broadcast import broadcast
 from .mirror_leech import (
     mirror,
     leech,
+    stremio_leech,
     qb_leech,
     qb_mirror,
     jd_leech,
@@ -114,6 +115,7 @@ __all__ = [
     "uphoster",
     "mirror",
     "leech",
+    "stremio_leech",
     "qb_leech",
     "qb_mirror",
     "jd_leech",
