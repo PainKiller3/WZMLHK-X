@@ -253,9 +253,11 @@ Then tune the optional behavior from `config_sample.py`.
    Integrate directly with [Telegram-Stremio](https://github.com/weebzone/Telegram-Stremio) for streaming leeched media.
 
    - `STREMIO_DUMP_CHAT`: Single chat ID or dictionary of named channels (`{"Movies": -100111, "Anime": -100222}`).
+   - `STREMIO_USERS`: Space-separated User IDs allowed to use Stremio commands.
+   - `STREMIO_AUTHORIZED_CHATS`: Space-separated Group/Channel Chat IDs allowed for Stremio commands.
 
-   **Commands:**
-   - `/sleech <link>` (or `/stremio` / `/slch`): Automatically strips non-media files (`.exe`, `.iso`, `.apk`), sends non-split videos as media preview, and splits large videos (> 2GB) losslessly into document chunks (`.001`, `.002`). Prompts with interactive channel buttons when multiple Stremio dump chats exist (or pass `-ud <name>` to skip).
+   **Commands & Capabilities:**
+   - `/sleech <link>` (or `/stremio` / `/slch`): Automatically extracts archives (`.zip`, `.rar`, `.7z`), strips non-media files using a strict video/subtitle allowlist, cleans up empty subdirectories, and aborts tasks if 0 video files remain. Sends non-split videos as media preview, and splits large videos (> 2GB) losslessly into binary chunks (`.001`, `.002`). Prompts with interactive channel buttons when multiple Stremio dump chats exist (or pass `-ud <name>` to skip).
 </details>
 
 ## Project Layout
