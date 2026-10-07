@@ -198,6 +198,7 @@ MIRROR_LOG_ID = ""
 # Stremio Integration
 STREMIO_DUMP_CHAT = ""
 STREMIO_USERS = ""
+STREMIO_AUTHORIZED_CHATS = ""
 
 # qBittorrent/Aria2c
 TORRENT_TIMEOUT = 0
