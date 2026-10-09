@@ -41,6 +41,7 @@
 
    - [At a Glance](#at-a-glance)
    - [Why Use It](#why-use-it)
+   - [Enhancements over Upstream WZML-X](#enhancements-over-upstream-wzml-x)
    - [What It Covers](#what-it-covers)
    - [How It Runs](#how-it-runs)
    - [Deployment](#deployment)
@@ -64,6 +65,19 @@
 ## Why Use It
 
 WZML-X is built for users who want a single bot stack that can mirror, leech, manage files, and expose a simple web-based selection flow without stitching together multiple tools. The README focuses on what you need to deploy it quickly, understand the moving parts, and tune the behavior safely.
+
+## Enhancements over Upstream WZML-X
+
+This repository builds upon upstream WZML-X with a suite of custom features, automated media streaming integrations, enhanced download engines, and granular output controls:
+
+| Feature / System | Upstream WZML-X | This Custom Build |
+|---|---|---|
+| **Stremio Integration** | ❌ Not available | ✅ **Native `/sleech`**: Multi-channel & random dump routing (`STREMIO_DUMP_CHAT`, `STREMIO_RANDOM_DUMP`), archive auto-extraction, video/subtitle strict filtering, and lossless `>2GB` binary chunk splitting. |
+| **Smart Renaming & Captions** | ⚠️ Basic static templates | ✅ **Smart Auto Rename 2.0 & Smart Captions**: Multi-provider metadata auto-renaming (TMDb, IMDb, TVDB, Kitsu, Cinemeta), `{smartcaption}` variable, V1/V2 renderers, and multi-part binary split support (`.part001.mkv`, `.rar.001`). |
+| **Media Splitting Engine** | ⚠️ Standard FFmpeg split | ✅ **FFmpeg & Binary Chunk Splitting**: Configurable Media Split mode (FFmpeg vs Binary) with native support for multi-part binary split outputs. |
+| **Storage & Staged Downloads** | ⚠️ Basic temp downloads | ✅ **Staged Torrent Downloads & Heartbeats**: Storage-safe staged torrent downloading with state resumption and optional Uptime Kuma heartbeats. |
+| **Archive Extraction** | ⚠️ Single-pass extraction | ✅ **Multi-Pass Recursive Extraction**: Automatically extracts deeply nested archives (ZIP, RAR, 7Z) in a single task workflow. |
+| **Task & Output Control** | ⚠️ Global channel dumps | ✅ **Granular Output Routing**: `PRIVATE_OUTPUT` (PM delivery), `ONLY_LEECH_DUMP`, per-user `/uset` `BOT_PM` controls, and `STREMIO_AUTHORIZED_CHATS`. |
 
 ## What It Covers
 
