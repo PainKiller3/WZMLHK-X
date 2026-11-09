@@ -154,6 +154,7 @@ def arg_parser(items, arg_base):
         "-seedr",
         "-ssd",
         "-dup",
+        "-ssar",
     }
     if Config.DISABLE_BULK and "-b" in items:
         arg_base["-b"] = False
