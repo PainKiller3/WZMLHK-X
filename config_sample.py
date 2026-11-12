@@ -236,6 +236,12 @@ STREMIO_RANDOM_DUMP = False
 STREMIO_USERS = ""
 STREMIO_AUTHORIZED_CHATS = ""
 
+# Jackett Search & Automation (Optional: leave empty to use qBittorrent search plugins)
+JACKETT_URL = ""
+JACKETT_API_KEY = ""
+JACKETT_SEARCH_LIMIT = 10
+JACKETT_SERIES_COOLDOWN = 180
+
 # qBittorrent/Aria2c
 TORRENT_TIMEOUT = 0
 BASE_URL = ""
