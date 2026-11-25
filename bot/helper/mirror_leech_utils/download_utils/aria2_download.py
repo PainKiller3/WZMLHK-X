@@ -3,6 +3,9 @@ from aiofiles import open as aiopen
 from base64 import b64encode
 from aiohttp.client_exceptions import ClientError
 from asyncio import TimeoutError
+from os import path as ospath
+import re
+from urllib.parse import urlparse, parse_qs, unquote
 
 from .... import task_dict_lock, task_dict, LOGGER
 from ....core.config_manager import Config
@@ -15,6 +18,53 @@ from ...ext_utils.task_manager import (
 )
 from ...mirror_leech_utils.status_utils.aria2_status import Aria2Status
 from ...telegram_helper.message_utils import send_status_message, send_message
+
+_WEB_SCRIPT_EXTS = {".php", ".asp", ".aspx", ".jsp", ".cgi", ".html", ".htm"}
+
+
+def _sanitize_filename(raw_name: str) -> str:
+    name = unquote(str(raw_name or "")).strip(" \"'\r\n")
+    name = ospath.basename(name.replace("\\", "/"))
+    if name in ("", ".", ".."):
+        return ""
+    return name
+
+
+def _extract_filename_from_url(link: str) -> str:
+    """Extract clean filename from presigned disposition params or path with real extension."""
+    parsed = urlparse(link)
+    qs_lower = {k.lower(): v for k, v in parse_qs(parsed.query).items()}
+
+    for key in ("response-content-disposition", "content-disposition"):
+        for val in qs_lower.get(key, []):
+            dec = unquote(val)
+            m_ext = re.search(r"(?i)filename\*\s*=\s*(?:[^']*'[^']*')?([^;\r\n]+)", dec)
+            if m_ext:
+                if clean := _sanitize_filename(m_ext.group(1)):
+                    return clean
+            m_std = re.search(r'(?i)filename\s*=\s*"?([^";\r\n]+)"?', dec)
+            if m_std:
+                if clean := _sanitize_filename(m_std.group(1)):
+                    return clean
+
+    for key in ("filename", "file", "name"):
+        for val in qs_lower.get(key, []):
+            clean = _sanitize_filename(val)
+            ext = ospath.splitext(clean)[1].lower()
+            if clean and ext and ext not in _WEB_SCRIPT_EXTS:
+                return clean
+
+    path_name = _sanitize_filename(unquote(parsed.path).rstrip("/").split("/")[-1])
+    ext = ospath.splitext(path_name)[1].lower()
+    if (
+        path_name
+        and ext
+        and 2 <= len(ext) <= 7
+        and ext[1:].isalnum()
+        and ext not in _WEB_SCRIPT_EXTS
+    ):
+        return path_name
+    return ""
 
 
 async def add_aria2_download(listener, dpath, header, ratio, seed_time):
@@ -39,6 +89,16 @@ async def add_aria2_download(listener, dpath, header, ratio, seed_time):
     a2c_opt = {"dir": dpath}
     if listener.name:
         a2c_opt["out"] = listener.name
+    elif (
+        not listener.link.startswith("magnet:")
+        and not listener.link.endswith(".torrent")
+        and "?" in listener.link
+    ):
+        try:
+            if clean_name := _extract_filename_from_url(listener.link):
+                a2c_opt["out"] = clean_name
+        except Exception as e:
+            LOGGER.error(f"Error parsing clean name from link: {e}")
     if header:
         a2c_opt["header"] = header
     if ratio:
