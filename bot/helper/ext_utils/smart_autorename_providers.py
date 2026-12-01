@@ -31,18 +31,43 @@ _STOPWORDS = {
 }
 
 
-def is_title_similar(query: str, res_title: str, min_ratio: float = 0.55) -> bool:
+def _normalize_title(text: str) -> str:
+    norm = re.sub(r"([a-z])([A-Z])", r"\1 \2", text)
+    norm = re.sub(r"[^\w\s]", "", norm.lower()).strip()
+    return re.sub(r"\s+", " ", norm)
+
+
+def _extract_main_title(text: str) -> str:
+    head = re.split(r"\s*:\s*|\s+[-–—]\s+", text.strip(), maxsplit=1)[0]
+    return _normalize_title(head)
+
+
+def title_match_score(
+    query: str,
+    res_title: str,
+    year: Optional[str] = None,
+    res_year: Optional[str] = None,
+    min_ratio: float = 0.55,
+) -> tuple[int, int, float]:
+    """Score candidate title similarity: higher tuple means a stronger match."""
     if not query or not res_title:
-        return False
+        return (0, 0, 0.0)
 
-    q_norm = re.sub(r"([a-z])([A-Z])", r"\1 \2", query)
-    r_norm = re.sub(r"([a-z])([A-Z])", r"\1 \2", res_title)
-
-    q_norm = re.sub(r"[^\w\s]", "", q_norm.lower()).strip()
-    r_norm = re.sub(r"[^\w\s]", "", r_norm.lower()).strip()
+    q_norm = _normalize_title(query)
+    r_norm = _normalize_title(res_title)
 
     if not q_norm or not r_norm:
-        return False
+        return (0, 0, 0.0)
+
+    year_bonus = 1 if (year and res_year and str(res_year)[:4] == str(year)[:4]) else 0
+
+    if q_norm == r_norm:
+        return (4, year_bonus, 1.0)
+
+    r_main = _extract_main_title(res_title)
+    seq_ratio = SequenceMatcher(None, q_norm, r_norm).ratio()
+    if r_main and q_norm == r_main:
+        return (3, year_bonus, seq_ratio)
 
     q_words = [w for w in q_norm.split() if w not in _STOPWORDS] or q_norm.split()
     r_words = [w for w in r_norm.split() if w not in _STOPWORDS] or r_norm.split()
@@ -51,18 +76,47 @@ def is_title_similar(query: str, res_title: str, min_ratio: float = 0.55) -> boo
     r_set = set(r_words)
 
     if not q_set or not r_set:
-        return False
+        return (0, 0, 0.0)
 
     intersection = q_set & r_set
     overlap_q = len(intersection) / len(q_set)
     overlap_r = len(intersection) / len(r_set)
 
-    seq_ratio = SequenceMatcher(None, q_norm, r_norm).ratio()
+    if len(q_norm) >= 3 and r_norm.startswith(f"{q_norm} ") and overlap_q == 1.0:
+        return (2, year_bonus, seq_ratio)
 
     if seq_ratio >= min_ratio or (overlap_q >= 0.5 and overlap_r >= 0.5):
-        return True
+        return (1, year_bonus, seq_ratio)
 
-    return False
+    return (0, 0, 0.0)
+
+
+def is_title_similar(query: str, res_title: str, min_ratio: float = 0.55) -> bool:
+    return title_match_score(query, res_title, min_ratio=min_ratio)[0] > 0
+
+
+def _select_best_candidate(
+    query: str,
+    items: list,
+    get_title,
+    get_year=None,
+    year: Optional[str] = None,
+):
+    """Pick the highest-scoring candidate matching query, breaking early on exact hit."""
+    best_item = None
+    best_score = (0, 0, 0.0)
+    for item in items:
+        cand_title = get_title(item)
+        if not cand_title:
+            continue
+        cand_year = get_year(item) if get_year else None
+        score = title_match_score(query, cand_title, year=year, res_year=cand_year)
+        if score[0] > 0 and score > best_score:
+            best_score = score
+            best_item = item
+            if score[0] == 4 and (not year or score[1] == 1):
+                break
+    return best_item
 
 
 @dataclass
@@ -222,25 +276,29 @@ class CinemetaProvider:
         if not data or "metas" not in data or not data["metas"]:
             return None
 
-        for item in data["metas"]:
-            item_name = item.get("name")
-            if not item_name:
-                continue
+        def _cinemeta_year(it):
+            val = it.get("releaseInfo") or it.get("year") or year
+            return str(val)[:4] if val else None
 
-            if is_title_similar(title, item_name):
-                item_year = item.get("releaseInfo") or item.get("year") or year
-                if item_year:
-                    item_year = str(item_year)[:4]
-
-                return CanonicalMetadata(
-                    title=item_name,
-                    year=item_year,
-                    series_title=item_name
-                    if media_type in ("single_episode", "episode_range", "season_pack")
-                    else None,
-                    provider="cinemeta",
-                    provider_id=item.get("id"),
-                )
+        best_item = _select_best_candidate(
+            title,
+            data["metas"],
+            lambda it: it.get("name"),
+            _cinemeta_year,
+            year=year,
+        )
+        if best_item:
+            item_name = best_item.get("name")
+            item_year = _cinemeta_year(best_item)
+            return CanonicalMetadata(
+                title=item_name,
+                year=item_year,
+                series_title=item_name
+                if media_type in ("single_episode", "episode_range", "season_pack")
+                else None,
+                provider="cinemeta",
+                provider_id=best_item.get("id"),
+            )
 
         return None
 
@@ -380,12 +438,13 @@ class IMDbProvider:
                 ]
 
             targets = preferred or results
-            target = None
-            for item in targets:
-                item_title = getattr(item, "title", None)
-                if item_title and is_title_similar(title, item_title):
-                    target = item
-                    break
+            target = _select_best_candidate(
+                title,
+                targets,
+                lambda it: getattr(it, "title", None),
+                lambda it: str(getattr(it, "year", "") or "") or None,
+                year=year,
+            )
 
             if not target:
                 return None
@@ -460,12 +519,13 @@ class IMDbProvider:
                 if getattr(item, "kind", None) in ("tvSeries", "tvMiniSeries", "tvShow")
             ] or results
 
-            target = None
-            for item in series_matches:
-                item_title = getattr(item, "title", None)
-                if item_title and is_title_similar(series_title, item_title):
-                    target = item
-                    break
+            target = _select_best_candidate(
+                series_title,
+                series_matches,
+                lambda it: getattr(it, "title", None),
+                lambda it: str(getattr(it, "year", "") or "") or None,
+                year=year,
+            )
 
             if not target:
                 return None
@@ -571,17 +631,21 @@ class TMDbProvider:
         if not results:
             return None
 
-        item = None
-        for r in results:
-            disp = (
+        def _tmdb_title(r):
+            return (
                 r.get("title")
                 or r.get("name")
                 or r.get("original_title")
                 or r.get("original_name")
             )
-            if disp and is_title_similar(title, disp):
-                item = r
-                break
+
+        def _tmdb_year(r):
+            rel = r.get("release_date") or r.get("first_air_date") or ""
+            return rel[:4] if len(rel) >= 4 else None
+
+        item = _select_best_candidate(
+            title, results, _tmdb_title, _tmdb_year, year=year
+        )
 
         if not item:
             return None
@@ -640,12 +704,17 @@ class TMDbProvider:
         if not search_data or not search_data.get("results"):
             return None
 
-        tv_item = None
-        for r in search_data["results"]:
-            disp = r.get("name") or r.get("original_name")
-            if disp and is_title_similar(series_title, disp):
-                tv_item = r
-                break
+        def _tmdb_tv_year(r):
+            rel = r.get("first_air_date") or ""
+            return rel[:4] if len(rel) >= 4 else None
+
+        tv_item = _select_best_candidate(
+            series_title,
+            search_data["results"],
+            lambda r: r.get("name") or r.get("original_name"),
+            _tmdb_tv_year,
+            year=year,
+        )
 
         if not tv_item:
             return None
@@ -722,10 +791,18 @@ class CanonicalMetadataResolver:
 
         providers = self._get_provider_chain(media_type, is_anime)
         res = None
+        best_score = (0, 0, 0.0)
         for provider in providers:
-            res = await provider.find_title(title, year, media_type)
-            if res and res.title:
-                break
+            cand = await provider.find_title(title, year, media_type)
+            if cand and cand.title:
+                score = title_match_score(
+                    title, cand.title, year=year, res_year=cand.year
+                )
+                if not res or score > best_score:
+                    res = cand
+                    best_score = score
+                    if score[0] >= 3 and (not year or score[1] == 1):
+                        break
 
         if res:
             if len(self.cache) > 200:
@@ -754,14 +831,30 @@ class CanonicalMetadataResolver:
 
         providers = self._get_provider_chain("single_episode", is_anime)
         res = None
+        best_score = (0, 0, 0.0)
         for provider in providers:
             cand = await provider.find_episode(series_title, season, episode, year)
-            if cand and cand.series_title:
-                if not res:
+            if not cand or not cand.series_title:
+                continue
+
+            cand_score = title_match_score(
+                series_title, cand.series_title, year=year, res_year=cand.year
+            )
+            if not res:
+                res = cand
+                best_score = cand_score
+            else:
+                if cand_score > best_score and (
+                    cand.episode_title or not res.episode_title
+                ):
                     res = cand
-                else:
-                    if cand.episode_title and not res.episode_title:
-                        res.episode_title = cand.episode_title
+                    best_score = cand_score
+                elif (
+                    cand.episode_title
+                    and not res.episode_title
+                    and is_title_similar(res.series_title, cand.series_title)
+                ):
+                    res.episode_title = cand.episode_title
                     if (
                         cand.season is not None
                         and cand.episode is not None
@@ -770,12 +863,13 @@ class CanonicalMetadataResolver:
                         res.season = cand.season
                         res.episode = cand.episode
 
-                if (
-                    res.episode_title
-                    and res.season is not None
-                    and res.episode is not None
-                ):
-                    break
+            if (
+                res.episode_title
+                and res.season is not None
+                and res.episode is not None
+                and best_score[0] >= 3
+            ):
+                break
 
         if res:
             if len(self.cache) > 200:
