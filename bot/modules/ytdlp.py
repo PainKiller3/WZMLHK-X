@@ -327,6 +327,7 @@ class YtDlp(TaskListener):
             "-cv": "",
             "-ns": "",
             "-tl": "",
+            "-id": "",
             "-ff": set(),
         }
 
@@ -381,6 +382,9 @@ class YtDlp(TaskListener):
         self.thumbnail_layout = args["-tl"]
         self.as_doc = args["-doc"]
         self.as_med = args["-med"]
+        self.media_id = (
+            str(args["-id"] or "").strip() if (self.is_leech or self.is_stremio) else ""
+        )
         self.folder_name = f"/{args['-m']}".rstrip("/") if len(args["-m"]) > 0 else ""
         self.bot_trans = args["-bt"]
         self.user_trans = args["-ut"]
