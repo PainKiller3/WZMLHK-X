@@ -266,6 +266,12 @@ skip_duplicate = """<b>Skip Stop Duplicate</b>: -ssd or -dup
 skip_smart_autorename = """<b>Skip Smart Auto Rename</b>: -ssar
 /cmd link -ssar (bypass smart auto renaming for this task and keep original file names)"""
 
+media_id = """<b>IMDb / TMDb ID Override</b>: -id (Leech / Sleech only)
+Force a clickable IMDb/TMDb link in the upload caption and override Smart Auto Rename lookup:
+/sleech link -id tt18224594
+/leech link -id https://www.imdb.com/title/tt11912196/
+/sleech link -id https://www.themoviedb.org/tv/12345"""
+
 gdrive = """<b>Gdrive</b>: link
 If DEFAULT_UPLOAD is `rc` then you can pass up: `gd` to upload using gdrive tools to GDRIVE_ID.
 /cmd gdriveLink or gdl or gdriveId -up gdl or gdriveId or gd
@@ -394,6 +400,7 @@ YT_HELP_DICT = {
     "Force-Start": force_start,
     "Skip-Duplicate": skip_duplicate,
     "Skip-SmartAutoRename": skip_smart_autorename,
+    "Media-ID": media_id,
     "Name-Swap": name_swap,
     "TG-Transmission": transmission,
     "Thumb-Layout": thumbnail_layout,
@@ -426,6 +433,7 @@ MIRROR_HELP_DICT = {
     "Force-Start": force_start,
     "Skip-Duplicate": skip_duplicate,
     "User-Download": user_download,
+    "Media-ID": media_id,
     "Name-Swap": name_swap,
     "TG-Transmission": transmission,
     "Thumb-Layout": thumbnail_layout,
