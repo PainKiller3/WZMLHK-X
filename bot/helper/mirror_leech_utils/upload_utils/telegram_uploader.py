@@ -346,6 +346,19 @@ class TelegramUploader:
         if (orig_filename or smartcaption_val) and self._smart_autorename:
             cap_mono = f"<blockquote>{cap_mono}</blockquote>"
 
+        media_id_info = (
+            self._listener.file_details.get("media_id_info") or {}
+            if (self._listener.is_leech or getattr(self._listener, "is_stremio", False))
+            else {}
+        )
+        media_url = media_id_info.get("url", "")
+        media_label = media_id_info.get("label", "")
+        media_link_html = (
+            f'<a href="{media_url}">{media_label}</a>'
+            if media_url and media_label
+            else ""
+        )
+
         if self._lcaption:
             self._lcaption = re_sub(
                 r"(\\\||\\\{|\\\}|\\s)",
@@ -396,6 +409,11 @@ class TelegramUploader:
                 audio_summary=smart_meta.get("audio_summary", ""),
                 subtitle=smart_meta.get("subtitle", ""),
                 split_suffix=smart_meta.get("split_suffix", ""),
+                imdb_url=media_id_info.get("imdb_url") or "",
+                imdb_id=media_id_info.get("imdb_id") or "",
+                tmdb_url=media_id_info.get("tmdb_url") or "",
+                tmdb_id=media_id_info.get("tmdb_id") or "",
+                media_link=media_link_html,
             )
             cap_mono = parts[0].format_map(format_data)
 
@@ -420,6 +438,11 @@ class TelegramUploader:
                 r"%%|&%&|\$%\$",
                 lambda m: {"%%": "|", "&%&": "{", "$%$": "}"}[m.group()],
                 cap_mono,
+            )
+
+        if media_link_html and media_url not in cap_mono:
+            cap_mono = (
+                f"{cap_mono}\n\n{media_link_html}" if cap_mono else media_link_html
             )
 
         if len(file_) > 255:

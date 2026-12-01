@@ -1418,9 +1418,10 @@ class SmartAutoRename:
         file_path: str,
         prefix: str = "",
         suffix: str = "",
+        media_id: Optional[str] = None,
     ) -> str:
         new_path, _ = await self.rename_get_meta(
-            file_path, prefix=prefix, suffix=suffix
+            file_path, prefix=prefix, suffix=suffix, media_id=media_id
         )
         return new_path
 
@@ -1429,6 +1430,7 @@ class SmartAutoRename:
         file_path: str,
         prefix: str = "",
         suffix: str = "",
+        media_id: Optional[str] = None,
     ) -> Tuple[str, dict]:
         filename = ospath.basename(file_path)
         meta = {}
@@ -1445,26 +1447,34 @@ class SmartAutoRename:
         media = await probe_smart_media_metadata(file_path, ctx)
 
         canonical = None
-        if (
-            ctx.media_type
-            in (SmartMediaType.SINGLE_EPISODE, SmartMediaType.EPISODE_RANGE)
-            and ctx.season is not None
-            and ctx.episode_start is not None
-        ):
-            canonical = await self.resolver.resolve_episode(
-                series_title=ctx.title,
+        if media_id:
+            canonical = await self.resolver.resolve_by_id(
+                raw_id=media_id,
+                media_type=ctx.media_type.value,
                 season=ctx.season,
                 episode=ctx.episode_start,
-                year=ctx.year,
-                is_anime=ctx.is_anime,
             )
-        elif ctx.title:
-            canonical = await self.resolver.resolve_title(
-                title=ctx.title,
-                year=ctx.year,
-                media_type=ctx.media_type.value,
-                is_anime=ctx.is_anime,
-            )
+        if not canonical:
+            if (
+                ctx.media_type
+                in (SmartMediaType.SINGLE_EPISODE, SmartMediaType.EPISODE_RANGE)
+                and ctx.season is not None
+                and ctx.episode_start is not None
+            ):
+                canonical = await self.resolver.resolve_episode(
+                    series_title=ctx.title,
+                    season=ctx.season,
+                    episode=ctx.episode_start,
+                    year=ctx.year,
+                    is_anime=ctx.is_anime,
+                )
+            elif ctx.title:
+                canonical = await self.resolver.resolve_title(
+                    title=ctx.title,
+                    year=ctx.year,
+                    media_type=ctx.media_type.value,
+                    is_anime=ctx.is_anime,
+                )
 
         if canonical and canonical.season is not None and canonical.episode is not None:
             if (

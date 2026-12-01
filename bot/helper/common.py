@@ -153,6 +153,7 @@ class TaskConfig:
         self.chat_thread_id = None
         self.subproc = None
         self.thumb = None
+        self.media_id = ""
         self.excluded_extensions = []
         self.files_to_proceed = []
         self.is_super_chat = self.message.chat.type.name in [

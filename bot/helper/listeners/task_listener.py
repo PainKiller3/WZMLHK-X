@@ -349,6 +349,39 @@ class TaskListener(TaskConfig):
         self.name = up_path.replace(f"{up_dir}/", "").split("/", 1)[0]
         self.size = await get_path_size(up_dir)
 
+        if (self.is_leech or self.is_stremio) and self.media_id:
+            try:
+                from ..ext_utils.smart_autorename import (
+                    parse_smart_filename,
+                    SmartMediaType,
+                )
+                from ..ext_utils.smart_autorename_providers import (
+                    CanonicalMetadataResolver,
+                    parse_media_id_override,
+                )
+
+                parsed_id = parse_media_id_override(self.media_id)
+                if parsed_id:
+                    prefer_tv = await aiopath.isdir(up_path)
+                    if not prefer_tv:
+                        ctx_probe = parse_smart_filename(ospath.basename(up_path))
+                        prefer_tv = ctx_probe.media_type in (
+                            SmartMediaType.SINGLE_EPISODE,
+                            SmartMediaType.EPISODE_RANGE,
+                            SmartMediaType.SEASON_PACK,
+                        )
+                    resolved_info = (
+                        await CanonicalMetadataResolver().resolve_media_id_info(
+                            self.media_id, prefer_tv=prefer_tv
+                        )
+                    )
+                    if resolved_info:
+                        self.file_details["media_id_info"] = resolved_info
+            except Exception as exc:
+                LOGGER.warning(
+                    f"Media ID resolution failed for '{self.media_id}': {exc}"
+                )
+
         if (
             self.is_leech
             and self.smart_autorename
@@ -373,6 +406,7 @@ class TaskListener(TaskConfig):
                         up_path,
                         prefix=prefix,
                         suffix=suffix,
+                        media_id=self.media_id or None,
                     )
                     if ospath.basename(up_path) != orig_name:
                         self.file_details["orig_filename"] = orig_name
@@ -399,6 +433,7 @@ class TaskListener(TaskConfig):
                                     file_path,
                                     prefix=prefix,
                                     suffix=suffix,
+                                    media_id=self.media_id or None,
                                 )
                                 new_file_name = ospath.basename(new_file_path)
                                 if new_file_name != orig_file_name:
