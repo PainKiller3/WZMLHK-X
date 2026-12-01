@@ -169,6 +169,53 @@ def is_title_similar(query: str, res_title: str, min_ratio: float = 0.55) -> boo
     return title_match_score(query, res_title, min_ratio=min_ratio)[0] > 0
 
 
+_IMDB_ID_RE = re.compile(r"(?i)\b(tt\d{5,10})\b")
+_TMDB_URL_RE = re.compile(r"(?i)(?:themoviedb\.org/|tmdb:)(?:(movie|tv)/)?(\d+)")
+_TMDB_KIND_ID_RE = re.compile(r"(?i)^(movie|tv)[/:](\d+)$")
+
+
+def parse_media_id_override(raw_id: Optional[str]) -> Optional[dict]:
+    """Parse an IMDb/TMDb ID or URL into normalized override info."""
+    if not raw_id:
+        return None
+    text = str(raw_id).strip()
+    if not text:
+        return None
+
+    if m_imdb := _IMDB_ID_RE.search(text):
+        imdb_id = f"tt{m_imdb.group(1)[2:]}"
+        imdb_url = f"https://www.imdb.com/title/{imdb_id}/"
+        return {
+            "provider": "imdb",
+            "imdb_id": imdb_id,
+            "imdb_url": imdb_url,
+            "tmdb_id": None,
+            "tmdb_url": None,
+            "media_kind": None,
+            "label": "IMDB",
+            "url": imdb_url,
+        }
+
+    m_tmdb = _TMDB_URL_RE.search(text) or _TMDB_KIND_ID_RE.match(text)
+    if m_tmdb:
+        kind = m_tmdb.group(1).lower() if m_tmdb.group(1) else None
+        tmdb_id = m_tmdb.group(2)
+        url_kind = kind or "movie"
+        tmdb_url = f"https://www.themoviedb.org/{url_kind}/{tmdb_id}"
+        return {
+            "provider": "tmdb",
+            "imdb_id": None,
+            "imdb_url": None,
+            "tmdb_id": tmdb_id,
+            "tmdb_url": tmdb_url,
+            "media_kind": kind,
+            "label": "TMDB",
+            "url": tmdb_url,
+        }
+
+    return None
+
+
 def _select_best_candidate(
     query: str,
     items: list,
@@ -450,6 +497,71 @@ class CinemetaProvider:
             provider_id=meta.provider_id,
         )
 
+    async def get_by_imdb_id(
+        self,
+        imdb_id: str,
+        media_type: Optional[str] = None,
+        season: Optional[int] = None,
+        episode: Optional[int] = None,
+    ) -> Optional[CanonicalMetadata]:
+        is_series = season is not None or media_type in (
+            "single_episode",
+            "episode_range",
+            "season_pack",
+        )
+        types_to_try = ["series", "movie"] if is_series else ["movie", "series"]
+
+        for stype in types_to_try:
+            detail = await self._request(f"/meta/{stype}/{imdb_id}.json")
+            meta = detail.get("meta") if detail else None
+            if not meta or not meta.get("name"):
+                continue
+
+            name = meta["name"]
+            rel_info = meta.get("releaseInfo") or meta.get("year")
+            disp_year = str(rel_info)[:4] if rel_info else None
+            ep_title = None
+            mapped_season = None
+            mapped_ep = None
+
+            if stype == "series" and season is not None and episode is not None:
+                videos = meta.get("videos", [])
+                for vid in videos:
+                    if vid.get("season") == season and vid.get("episode") == episode:
+                        candidate = vid.get("title") or vid.get("name")
+                        if candidate and not re.match(
+                            r"(?i)^episode\s*\d+$", candidate.strip()
+                        ):
+                            ep_title = candidate
+                        mapped_season = vid.get("season")
+                        mapped_ep = vid.get("episode")
+                        break
+
+                if not ep_title and episode > 20:
+                    for idx, vid in enumerate(videos):
+                        if vid.get("number") == episode or (idx + 1) == episode:
+                            candidate = vid.get("title") or vid.get("name")
+                            if candidate and not re.match(
+                                r"(?i)^episode\s*\d+$", candidate.strip()
+                            ):
+                                ep_title = candidate
+                            mapped_season = vid.get("season")
+                            mapped_ep = vid.get("episode")
+                            break
+
+            return CanonicalMetadata(
+                title=name,
+                year=disp_year,
+                series_title=name if stype == "series" else None,
+                episode_title=ep_title,
+                season=mapped_season,
+                episode=mapped_ep,
+                provider="cinemeta",
+                provider_id=imdb_id,
+            )
+
+        return None
+
 
 class TVDBProvider:
     """Uses Cinemeta TVDB catalogue and lookup endpoints as TVDB proxy."""
@@ -663,6 +775,62 @@ class IMDbProvider:
             LOGGER.warning(f"IMDb episode lookup failed: {exc}")
             return None
 
+    async def get_by_imdb_id(
+        self,
+        imdb_id: str,
+        media_type: Optional[str] = None,
+        season: Optional[int] = None,
+        episode: Optional[int] = None,
+    ) -> Optional[CanonicalMetadata]:
+        def lookup():
+            try:
+                from imdbio import get_movie
+            except ImportError:
+                return None
+
+            numeric_id = imdb_id[2:] if imdb_id.lower().startswith("tt") else imdb_id
+            m = get_movie(numeric_id)
+            if not m:
+                return None
+
+            disp_title = getattr(m, "title", None)
+            if not disp_title:
+                return None
+            disp_year = str(getattr(m, "year", None) or "") or None
+            is_series = (
+                season is not None
+                or media_type in ("single_episode", "episode_range", "season_pack")
+                or (hasattr(m, "is_series") and m.is_series())
+            )
+            ep_title = None
+            if (
+                is_series
+                and season is not None
+                and episode is not None
+                and hasattr(m, "episodes")
+            ):
+                with suppress(Exception):
+                    episodes_data = getattr(m, "episodes", None)
+                    if episodes_data:
+                        ep_obj = episodes_data.get(season, {}).get(episode)
+                        if ep_obj:
+                            ep_title = getattr(ep_obj, "title", None)
+
+            return CanonicalMetadata(
+                title=disp_title,
+                year=disp_year,
+                series_title=disp_title if is_series else None,
+                episode_title=ep_title,
+                provider="imdb",
+                provider_id=imdb_id,
+            )
+
+        try:
+            return await sync_to_async(lookup)
+        except Exception as exc:
+            LOGGER.warning(f"IMDb direct ID lookup failed for {imdb_id}: {exc}")
+            return None
+
 
 TMDB_API_BASE = "https://api.themoviedb.org/3"
 
@@ -840,6 +1008,151 @@ class TMDbProvider:
             provider_id=str(tv_id),
         )
 
+    async def get_external_imdb_id(
+        self,
+        tmdb_id: str,
+        media_kind: Optional[str] = None,
+        prefer_tv: bool = False,
+    ) -> tuple[Optional[str], Optional[str]]:
+        """Resolve TMDb external IMDb ID when TMDB_ACCESS_TOKEN is configured."""
+        if not str(Config.TMDB_ACCESS_TOKEN or "").strip():
+            return media_kind, None
+
+        kinds = (
+            [media_kind]
+            if media_kind in ("movie", "tv")
+            else (["tv", "movie"] if prefer_tv else ["movie", "tv"])
+        )
+        for kind in kinds:
+            ext_data = await self._request(f"/{kind}/{tmdb_id}/external_ids")
+            if ext_data and isinstance(ext_data, dict):
+                imdb_val = str(ext_data.get("imdb_id") or "").strip()
+                if imdb_val.startswith("tt"):
+                    return kind, imdb_val
+                if ext_data.get("id") is not None:
+                    return kind, None
+        return media_kind, None
+
+    async def get_by_id(
+        self,
+        tmdb_id: str,
+        media_kind: Optional[str] = None,
+        media_type: Optional[str] = None,
+        season: Optional[int] = None,
+        episode: Optional[int] = None,
+    ) -> Optional[CanonicalMetadata]:
+        if not str(Config.TMDB_ACCESS_TOKEN or "").strip():
+            return None
+
+        prefer_tv = season is not None or media_type in (
+            "single_episode",
+            "episode_range",
+            "season_pack",
+        )
+        kinds = (
+            [media_kind]
+            if media_kind in ("movie", "tv")
+            else (["tv", "movie"] if prefer_tv else ["movie", "tv"])
+        )
+
+        for kind in kinds:
+            data = await self._request(f"/{kind}/{tmdb_id}", {"language": "en-US"})
+            if not data or not isinstance(data, dict):
+                continue
+
+            disp_title = (
+                data.get("name")
+                or data.get("title")
+                or data.get("original_name")
+                or data.get("original_title")
+            )
+            if not disp_title:
+                continue
+
+            rel = data.get("first_air_date") or data.get("release_date") or ""
+            disp_year = rel[:4] if len(rel) >= 4 else None
+            networks = None
+            if kind == "tv" and data.get("networks"):
+                nets = [n.get("name") for n in data["networks"] if n.get("name")]
+                if nets:
+                    networks = nets[0]
+
+            ep_title = None
+            if kind == "tv" and season is not None and episode is not None:
+                ep_data = await self._request(
+                    f"/tv/{tmdb_id}/season/{season}/episode/{episode}",
+                    {"language": "en-US"},
+                )
+                if ep_data and ep_data.get("name"):
+                    ep_title = ep_data.get("name")
+
+            return CanonicalMetadata(
+                title=disp_title,
+                year=disp_year,
+                series_title=disp_title if kind == "tv" else None,
+                episode_title=ep_title,
+                provider="tmdb",
+                provider_id=str(tmdb_id),
+                ott=networks,
+            )
+
+        return None
+
+    async def find_by_imdb_id(
+        self,
+        imdb_id: str,
+        media_type: Optional[str] = None,
+        season: Optional[int] = None,
+        episode: Optional[int] = None,
+    ) -> Optional[CanonicalMetadata]:
+        if not str(Config.TMDB_ACCESS_TOKEN or "").strip():
+            return None
+
+        data = await self._request(
+            f"/find/{imdb_id}",
+            {"external_source": "imdb_id", "language": "en-US"},
+        )
+        if not data or not isinstance(data, dict):
+            return None
+
+        prefer_tv = season is not None or media_type in (
+            "single_episode",
+            "episode_range",
+            "season_pack",
+        )
+        tv_results = data.get("tv_results") or []
+        movie_results = data.get("movie_results") or []
+
+        if prefer_tv and tv_results:
+            return await self.get_by_id(
+                str(tv_results[0]["id"]),
+                media_kind="tv",
+                media_type=media_type,
+                season=season,
+                episode=episode,
+            )
+        if not prefer_tv and movie_results:
+            return await self.get_by_id(
+                str(movie_results[0]["id"]),
+                media_kind="movie",
+                media_type=media_type,
+            )
+        if tv_results:
+            return await self.get_by_id(
+                str(tv_results[0]["id"]),
+                media_kind="tv",
+                media_type=media_type,
+                season=season,
+                episode=episode,
+            )
+        if movie_results:
+            return await self.get_by_id(
+                str(movie_results[0]["id"]),
+                media_kind="movie",
+                media_type=media_type,
+            )
+        return None
+
 
 class CanonicalMetadataResolver:
     def __init__(self):
@@ -980,6 +1293,98 @@ class CanonicalMetadataResolver:
                 and best_score[0] >= 3
             ):
                 break
+
+        if res:
+            if len(self.cache) > 200:
+                self.cache.clear()
+            self.cache[cache_key] = res
+        return res
+
+    async def resolve_media_id_info(
+        self, raw_id: Optional[str], prefer_tv: bool = False
+    ) -> Optional[dict]:
+        """Parse an ID override and upgrade TMDb -> IMDb link when TMDB_ACCESS_TOKEN is set."""
+        info = parse_media_id_override(raw_id)
+        if not info:
+            return None
+
+        if info["provider"] == "tmdb" and info["tmdb_id"]:
+            resolved_kind, imdb_id = await self.tmdb.get_external_imdb_id(
+                info["tmdb_id"],
+                media_kind=info.get("media_kind"),
+                prefer_tv=prefer_tv,
+            )
+            if resolved_kind and not info.get("media_kind"):
+                info["media_kind"] = resolved_kind
+                info["tmdb_url"] = (
+                    f"https://www.themoviedb.org/{resolved_kind}/{info['tmdb_id']}"
+                )
+                if not imdb_id:
+                    info["url"] = info["tmdb_url"]
+            if imdb_id:
+                info["imdb_id"] = imdb_id
+                info["imdb_url"] = f"https://www.imdb.com/title/{imdb_id}/"
+                info["label"] = "IMDB"
+                info["url"] = info["imdb_url"]
+
+        return info
+
+    async def resolve_by_id(
+        self,
+        raw_id: Optional[str],
+        media_type: Optional[str] = None,
+        season: Optional[int] = None,
+        episode: Optional[int] = None,
+    ) -> Optional[CanonicalMetadata]:
+        """Resolve canonical metadata directly from an explicit IMDb/TMDb ID or URL."""
+        prefer_tv = season is not None or media_type in (
+            "single_episode",
+            "episode_range",
+            "season_pack",
+        )
+        info = await self.resolve_media_id_info(raw_id, prefer_tv=prefer_tv)
+        if not info:
+            return None
+
+        cache_key = (
+            info.get("imdb_id") or "",
+            info.get("tmdb_id") or "",
+            info.get("media_kind") or "",
+            str(media_type or ""),
+            season,
+            episode,
+            "by_id",
+        )
+        if cache_key in self.cache:
+            return self.cache[cache_key]
+
+        res = None
+        imdb_id = info.get("imdb_id")
+        tmdb_id = info.get("tmdb_id")
+        media_kind = info.get("media_kind")
+
+        if imdb_id:
+            tmdb_cand = await self.tmdb.find_by_imdb_id(
+                imdb_id, media_type=media_type, season=season, episode=episode
+            )
+            cinemeta_cand = await self.cinemeta.get_by_imdb_id(
+                imdb_id, media_type=media_type, season=season, episode=episode
+            )
+            res = tmdb_cand or cinemeta_cand
+            if res and cinemeta_cand and not res.episode_title:
+                res.episode_title = cinemeta_cand.episode_title
+            if not res:
+                res = await self.imdb.get_by_imdb_id(
+                    imdb_id, media_type=media_type, season=season, episode=episode
+                )
+        elif tmdb_id:
+            res = await self.tmdb.get_by_id(
+                tmdb_id,
+                media_kind=media_kind,
+                media_type=media_type,
+                season=season,
+                episode=episode,
+            )
 
         if res:
             if len(self.cache) > 200:

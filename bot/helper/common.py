@@ -171,6 +171,7 @@ class TaskConfig:
         self.chat_thread_id = None
         self.subproc = None
         self.thumb = None
+        self.media_id = ""
         self.excluded_extensions = []
         self.clone_dests = []
         self.clone_content_type = ""
