@@ -42,12 +42,68 @@ def _extract_main_title(text: str) -> str:
     return _normalize_title(head)
 
 
+_SEQ_WORD_MAP = {
+    "one": 1,
+    "two": 2,
+    "three": 3,
+    "four": 4,
+    "five": 5,
+    "six": 6,
+    "seven": 7,
+    "eight": 8,
+    "nine": 9,
+    "ten": 10,
+    "i": 1,
+    "ii": 2,
+    "iii": 3,
+    "iv": 4,
+    "v": 5,
+    "vi": 6,
+    "vii": 7,
+    "viii": 8,
+    "ix": 9,
+    "x": 10,
+}
+
+_PART_SEQ_RE = re.compile(
+    r"(?i)\b(?:part|vol(?:ume)?|chapter|book)\s+(\d{1,2}|one|two|three|four|five|six|seven|eight|nine|ten|i{1,3}|iv|vi{0,3}|ix|x)\b"
+)
+_TRAIL_NUM_SEQ_RE = re.compile(r"\s(\d{1,2})\s*$")
+_TRAIL_ROMAN_SEQ_RE = re.compile(r"(?i)\s(ii|iii|iv|vi|vii|viii|ix)\s*$|\s+(I)\s*$")
+_PART_ONE_TAIL_RE = re.compile(r"(?i)(?:\s*[:\-–—]\s*|\s+)part\s+(?:one|1|i)\s*$")
+
+
+def _extract_sequel_num(text: str) -> Optional[int]:
+    """Extract small sequel/part number (1..15) if explicitly present."""
+    if m := _PART_SEQ_RE.search(text):
+        tok = m.group(1).lower()
+        val = int(tok) if tok.isdigit() else _SEQ_WORD_MAP.get(tok)
+        if val and 1 <= val <= 15:
+            return val
+    if m := _TRAIL_NUM_SEQ_RE.search(text.strip()):
+        val = int(m.group(1))
+        if 1 <= val <= 15:
+            return val
+    if m := _TRAIL_ROMAN_SEQ_RE.search(text.strip()):
+        tok = (m.group(1) or m.group(2) or "").lower()
+        return _SEQ_WORD_MAP.get(tok)
+    return None
+
+
+def _strip_part_one_tail(text: str) -> Optional[str]:
+    stripped = _PART_ONE_TAIL_RE.sub("", text.strip()).strip(" :-–—")
+    if stripped and stripped != text.strip():
+        return stripped
+    return None
+
+
 def title_match_score(
     query: str,
     res_title: str,
     year: Optional[str] = None,
     res_year: Optional[str] = None,
     min_ratio: float = 0.55,
+    strict_year: bool = False,
 ) -> tuple[int, int, float]:
     """Score candidate title similarity: higher tuple means a stronger match."""
     if not query or not res_title:
@@ -59,7 +115,20 @@ def title_match_score(
     if not q_norm or not r_norm:
         return (0, 0, 0.0)
 
-    year_bonus = 1 if (year and res_year and str(res_year)[:4] == str(year)[:4]) else 0
+    q_seq = _extract_sequel_num(query)
+    r_seq = _extract_sequel_num(res_title)
+    if q_seq is not None and r_seq is not None and q_seq != r_seq:
+        return (0, 0, 0.0)
+
+    year_bonus = 0
+    if year and res_year:
+        q_y_str = str(year)[:4]
+        r_y_str = str(res_year)[:4]
+        if q_y_str.isdigit() and r_y_str.isdigit():
+            diff = abs(int(q_y_str) - int(r_y_str))
+            if strict_year and diff > 1:
+                return (0, 0, 0.0)
+            year_bonus = 2 if diff == 0 else (1 if diff == 1 else 0)
 
     if q_norm == r_norm:
         return (4, year_bonus, 1.0)
@@ -68,6 +137,11 @@ def title_match_score(
     seq_ratio = SequenceMatcher(None, q_norm, r_norm).ratio()
     if r_main and q_norm == r_main:
         return (3, year_bonus, seq_ratio)
+
+    if q_base_raw := _strip_part_one_tail(query):
+        q_base_norm = _normalize_title(q_base_raw)
+        if q_base_norm and q_base_norm == r_norm:
+            return (2, year_bonus, seq_ratio)
 
     q_words = [w for w in q_norm.split() if w not in _STOPWORDS] or q_norm.split()
     r_words = [w for w in r_norm.split() if w not in _STOPWORDS] or r_norm.split()
@@ -101,6 +175,7 @@ def _select_best_candidate(
     get_title,
     get_year=None,
     year: Optional[str] = None,
+    strict_year: bool = False,
 ):
     """Pick the highest-scoring candidate matching query, breaking early on exact hit."""
     best_item = None
@@ -110,11 +185,17 @@ def _select_best_candidate(
         if not cand_title:
             continue
         cand_year = get_year(item) if get_year else None
-        score = title_match_score(query, cand_title, year=year, res_year=cand_year)
+        score = title_match_score(
+            query,
+            cand_title,
+            year=year,
+            res_year=cand_year,
+            strict_year=strict_year,
+        )
         if score[0] > 0 and score > best_score:
             best_score = score
             best_item = item
-            if score[0] == 4 and (not year or score[1] == 1):
+            if score[0] == 4 and (not year or score[1] == 2):
                 break
     return best_item
 
@@ -277,7 +358,7 @@ class CinemetaProvider:
             return None
 
         def _cinemeta_year(it):
-            val = it.get("releaseInfo") or it.get("year") or year
+            val = it.get("releaseInfo") or it.get("year")
             return str(val)[:4] if val else None
 
         best_item = _select_best_candidate(
@@ -286,10 +367,24 @@ class CinemetaProvider:
             lambda it: it.get("name"),
             _cinemeta_year,
             year=year,
+            strict_year=(media_type == "movie"),
         )
+        if not best_item and (base_q := _strip_part_one_tail(title)):
+            fallback_data = await self._request(
+                f"/catalog/{stype}/top/search={quote(base_q)}.json"
+            )
+            if fallback_data and fallback_data.get("metas"):
+                best_item = _select_best_candidate(
+                    title,
+                    fallback_data["metas"],
+                    lambda it: it.get("name"),
+                    _cinemeta_year,
+                    year=year,
+                    strict_year=(media_type == "movie"),
+                )
         if best_item:
             item_name = best_item.get("name")
-            item_year = _cinemeta_year(best_item)
+            item_year = _cinemeta_year(best_item) or year
             return CanonicalMetadata(
                 title=item_name,
                 year=item_year,
@@ -444,6 +539,7 @@ class IMDbProvider:
                 lambda it: getattr(it, "title", None),
                 lambda it: str(getattr(it, "year", "") or "") or None,
                 year=year,
+                strict_year=(media_type == "movie"),
             )
 
             if not target:
@@ -621,16 +717,6 @@ class TMDbProvider:
         elif year and media_type != "movie":
             params["first_air_date_year"] = str(year)
 
-        data = await self._request(endpoint, params)
-        if not data:
-            return None
-
-        results = [
-            r for r in data.get("results", []) if r.get("media_type") != "person"
-        ]
-        if not results:
-            return None
-
         def _tmdb_title(r):
             return (
                 r.get("title")
@@ -643,9 +729,29 @@ class TMDbProvider:
             rel = r.get("release_date") or r.get("first_air_date") or ""
             return rel[:4] if len(rel) >= 4 else None
 
-        item = _select_best_candidate(
-            title, results, _tmdb_title, _tmdb_year, year=year
-        )
+        item = None
+        queries_to_try = [title]
+        if base_q := _strip_part_one_tail(title):
+            queries_to_try.append(base_q)
+
+        for q in queries_to_try:
+            data = await self._request(endpoint, dict(params, query=q))
+            results = [
+                r
+                for r in (data.get("results", []) if data else [])
+                if r.get("media_type") != "person"
+            ]
+            if results:
+                item = _select_best_candidate(
+                    title,
+                    results,
+                    _tmdb_title,
+                    _tmdb_year,
+                    year=year,
+                    strict_year=(media_type == "movie"),
+                )
+                if item:
+                    break
 
         if not item:
             return None
@@ -796,12 +902,16 @@ class CanonicalMetadataResolver:
             cand = await provider.find_title(title, year, media_type)
             if cand and cand.title:
                 score = title_match_score(
-                    title, cand.title, year=year, res_year=cand.year
+                    title,
+                    cand.title,
+                    year=year,
+                    res_year=cand.year,
+                    strict_year=(media_type == "movie"),
                 )
                 if not res or score > best_score:
                     res = cand
                     best_score = score
-                    if score[0] >= 3 and (not year or score[1] == 1):
+                    if score[0] >= 3 and (not year or score[1] == 2):
                         break
 
         if res:
