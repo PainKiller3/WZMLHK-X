@@ -215,6 +215,62 @@ async def get_media_info(path, extra_info=False):
     return (0, "", "", "") if extra_info else (0, None, None)
 
 
+_NON_MEDIA_EXT_RE = re.compile(
+    r"(?:.+(\.|_)(?:rar|7z|zip|bin)|.+\.(?:img|rom|raw|simg|qcow2|ova|ovf|cue|nrg|mdf|mds|cdi|toast|dsk|apk|apks|xapk|aab|ipa|obb|elf|pak|vpk|wad|nsp|xci|cia|3ds|nds|gba|gb|nes|sfc|smc|n64|z64|pdf|epub|mobi|azw3|docx?|xlsx?|pptx?|csv|torrent|nzb|sqlite|db))(\.0*\d+)?$",
+    re.IGNORECASE,
+)
+
+_NON_MEDIA_MIME_PREFIXES = (
+    "text",
+    "font",
+    "application/pdf",
+    "application/zip",
+    "application/gzip",
+    "application/json",
+    "application/xml",
+    "application/msword",
+    "application/vnd.openxmlformats-officedocument.",
+    "application/vnd.android.package-archive",
+    "application/x-rar",
+    "application/x-7z-compressed",
+    "application/x-tar",
+    "application/x-xz",
+    "application/x-bzip2",
+    "application/x-iso9660-image",
+    "application/x-raw-disk-image",
+    "application/x-apple-diskimage",
+    "application/x-executable",
+    "application/x-sharedlib",
+    "application/x-elf",
+    "application/x-dosexec",
+    "application/x-bittorrent",
+)
+
+_IMAGE_CODECS = {
+    "mjpeg",
+    "png",
+    "bmp",
+    "webp",
+    "tiff",
+    "targa",
+    "ppm",
+    "pgm",
+    "pbm",
+    "pam",
+    "sgi",
+    "pcx",
+    "psd",
+    "xbm",
+    "xpm",
+    "xwd",
+    "qoi",
+    "dpx",
+    "dds",
+    "exr",
+    "fits",
+}
+
+
 async def get_document_type(path):
     is_video, is_audio, is_image = False, False, False
     is_vsplit = is_video_split(path)
@@ -222,13 +278,13 @@ async def get_document_type(path):
         is_archive(path)
         or is_archive_split(path)
         or is_vsplit
-        or re_search(r".+(\.|_)(rar|7z|zip|bin)(\.0*\d+)?$", path)
+        or _NON_MEDIA_EXT_RE.search(path)
     ):
         return is_video, is_audio, is_image
     mime_type = await sync_to_async(get_mime_type, path)
     if mime_type.startswith("image"):
         return False, False, True
-    if mime_type.startswith("text"):
+    if mime_type.startswith(_NON_MEDIA_MIME_PREFIXES):
         return False, False, False
     try:
         result = await cmd_exec(
@@ -267,7 +323,7 @@ async def get_document_type(path):
         for stream in fields:
             if stream.get("codec_type") == "video":
                 codec_name = stream.get("codec_name", "").lower()
-                if codec_name not in {"mjpeg", "png", "bmp"}:
+                if codec_name not in _IMAGE_CODECS:
                     is_video = True
             elif stream.get("codec_type") == "audio":
                 is_audio = True

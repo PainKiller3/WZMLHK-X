@@ -55,6 +55,7 @@ class HypertgUpload(HypertgTransfer):
         self._up_file = ospath.basename(file_path)
 
         is_video, is_audio, is_image = await get_document_type(file_path)
+        is_vsplit = is_video_split(file_path)
 
         thumb = user_thumb if user_thumb and user_thumb != "none" else None
 
@@ -69,7 +70,7 @@ class HypertgUpload(HypertgTransfer):
             elif is_audio and not is_video:
                 thumb = await get_audio_thumbnail(file_path)
 
-        if not is_image and thumb is None and user_thumb is None:
+        if (is_video or is_vsplit) and thumb is None and user_thumb is None:
             user_dict = self._listener.user_dict
             if user_dict.get("AUTO_THUMBNAIL") or (
                 "AUTO_THUMBNAIL" not in user_dict and Config.AUTO_THUMBNAIL
@@ -87,8 +88,6 @@ class HypertgUpload(HypertgTransfer):
         height = 320
         artist = ""
         title = ""
-
-        is_vsplit = is_video_split(file_path)
 
         if (
             force_document
