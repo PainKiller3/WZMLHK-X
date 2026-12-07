@@ -8,6 +8,9 @@ from ..core.config_manager import Config
 from ..helper.ext_utils.help_messages import BOT_COMMANDS
 from ..helper.telegram_helper.bot_commands import BotCommands
 from ..helper.telegram_helper.filters import CustomFilters
+from ..helper.mirror_leech_utils.download_utils.server_selection import (
+    server_selection_cb,
+)
 from ..modules import *
 from .tg_client import TgClient
 
@@ -149,6 +152,9 @@ async def add_handlers():
     )
     TgClient.bot.add_handler(
         CallbackQueryHandler(confirm_selection, filters=regex("^sel"))
+    )
+    TgClient.bot.add_handler(
+        CallbackQueryHandler(server_selection_cb, filters=regex("^dlsel"))
     )
     TgClient.bot.add_handler(
         MessageHandler(
