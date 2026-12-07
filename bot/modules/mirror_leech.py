@@ -31,6 +31,10 @@ from ..helper.mirror_leech_utils.download_utils.direct_downloader import (
 )
 from ..helper.mirror_leech_utils.download_utils.direct_link_generator import (
     direct_link_generator,
+    resolve_direct_server,
+)
+from ..helper.mirror_leech_utils.download_utils.server_selection import (
+    open_server_selection,
 )
 from ..helper.mirror_leech_utils.download_utils.gd_download import add_gd_download
 from ..helper.mirror_leech_utils.download_utils.jd_download import add_jd_download
@@ -390,7 +394,29 @@ class Mirror(TaskListener):
             content_type = await get_content_type(self.link)
             if content_type is None or re_match(r"text/html|text/plain", content_type):
                 try:
-                    self.link = await sync_to_async(direct_link_generator, self.link)
+                    should_prompt_servers = (
+                        not self.is_rss
+                        and not self.bulk
+                        and self.multi == 0
+                        and not self.multi_tag
+                    )
+                    self.link = await sync_to_async(
+                        direct_link_generator,
+                        self.link,
+                        collect_servers=should_prompt_servers,
+                    )
+                    if isinstance(self.link, dict) and self.link.get("_server_select"):
+                        server_data = self.link
+                        selected_idx, is_cancelled = await open_server_selection(
+                            self.message, server_data
+                        )
+                        if is_cancelled:
+                            await self.remove_from_same_dir()
+                            await delete_links(self.message)
+                            return
+                        self.link = await sync_to_async(
+                            resolve_direct_server, server_data, selected_idx
+                        )
                     if isinstance(self.link, tuple):
                         self.link, headers = self.link
                     elif isinstance(self.link, str):
