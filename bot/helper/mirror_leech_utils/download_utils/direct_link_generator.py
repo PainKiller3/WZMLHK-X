@@ -170,6 +170,8 @@ def direct_link_generator(link, collect_servers=False):
         return hubdrive(link, collect_servers=collect_servers)
     elif "hubcloud" in domain:
         return hubcloud(link, collect_servers=collect_servers)
+    elif any(x in domain for x in ("drivenext", "apexes.workers.dev")):
+        return drivenext(link, collect_servers=collect_servers)
     elif "devuploads" in domain:
         return devuploads(link)
     elif "lulacloud.com" in domain:
@@ -194,7 +196,7 @@ def direct_link_generator(link, collect_servers=False):
         return hxfile(link)
     elif "1drv.ms" in domain:
         return onedrive(link)
-    elif any(x in domain for x in ["pixeldrain.com", "pixeldra.in"]):
+    elif any(x in domain for x in ["pixeldrain.com", "pixeldra.in", "pixeldrain.dev"]):
         return pixeldrain(link)
     elif "racaty" in domain:
         return racaty(link)
@@ -810,6 +812,167 @@ def gdflix(url, collect_servers=False):
         raise DirectDownloadLinkException("ERROR: Instant DL link not found")
 
 
+def _unwrap_drivenext_link(session, durl, referer=""):
+    res = session.get(
+        durl,
+        allow_redirects=False,
+        headers={"Referer": referer} if referer else None,
+    )
+    loc = res.headers.get("location", "").strip()
+    if loc:
+        return loc
+    return durl
+
+
+def _extract_drivenext_title(tree):
+    if h1 := tree.xpath("//h1"):
+        if text := " ".join("".join(h1[0].itertext()).split()):
+            return text
+    if t := tree.xpath("//title/text()"):
+        text = t[0].strip()
+        if text.lower().startswith("drivenext - "):
+            text = text[12:].strip()
+        if text and text.lower() not in ("drivenext", "download"):
+            return text
+    return ""
+
+
+def drivenext(url, collect_servers=False):
+    with CurlSession(impersonate="chrome") as session:
+        res = session.get(url, allow_redirects=True)
+        parsed = urlparse(res.url)
+        host = f"{parsed.scheme}://{parsed.netloc}"
+        if "drivenext" not in parsed.netloc.lower():
+            if res.url != url and "apexes.workers.dev" not in parsed.netloc.lower():
+                return direct_link_generator(res.url, collect_servers=collect_servers)
+            raise DirectDownloadLinkException(
+                f"ERROR: DriveNext link unavailable (HTTP {res.status_code})"
+            )
+
+        tree = HTML(res.text)
+        title = _extract_drivenext_title(tree)
+
+        if m_gen := search(r"(/dl/generate_link\.php\?token=[^'\"\s]+)", res.text):
+            gen_res = session.post(
+                f"{host}{m_gen.group(1)}", headers={"Referer": res.url}
+            ).json()
+            if not gen_res.get("success") or not gen_res.get("url"):
+                raise DirectDownloadLinkException(
+                    f"ERROR: {gen_res.get('error', 'DriveNext link generation failed')}"
+                )
+            res = session.get(gen_res["url"])
+            tree = HTML(res.text)
+            if not title:
+                title = _extract_drivenext_title(tree)
+
+        options = []
+        seen = set()
+        for anchor in tree.xpath("//a[@href]"):
+            href = (anchor.get("href") or "").strip()
+            if not href:
+                continue
+            is_internal_link = href.startswith("/link/")
+            is_external_mirror = (
+                href.startswith("http")
+                and "t.me/" not in href
+                and "telegram." not in href
+                and parsed.netloc not in href
+            )
+            if not is_internal_link and not is_external_mirror:
+                continue
+            raw_label = " ".join("".join(anchor.itertext()).split())
+            low_label = raw_label.lower()
+            if any(
+                skip in low_label
+                for skip in (
+                    "watch online",
+                    "video player",
+                    "stream online",
+                    "tgdl",
+                    "telegam",
+                    "telegram",
+                )
+            ):
+                continue
+            if low_label.startswith("dl "):
+                raw_label = raw_label[3:].strip()
+            full_url = f"{host}{href}" if is_internal_link else href
+            if full_url in seen:
+                continue
+            seen.add(full_url)
+            options.append(
+                {
+                    "label": _clean_server_label(raw_label, full_url),
+                    "url": full_url,
+                    "kind": "drivenext_link" if is_internal_link else "drivenext",
+                    "referer": res.url,
+                }
+            )
+
+        if not options:
+            raise DirectDownloadLinkException("ERROR: File Not Found or Expired")
+
+        if collect_servers and len(options) > 1:
+            return {
+                "_server_select": True,
+                "source": "DriveNext",
+                "title": title or parsed.path.rsplit("/", 1)[-1],
+                "original_url": url,
+                "options": options,
+            }
+
+        fallback = ""
+        for opt in options:
+            target = opt["url"]
+            if opt["kind"] == "drivenext_link":
+                try:
+                    target = _unwrap_drivenext_link(
+                        session, target, opt.get("referer", "")
+                    )
+                except Exception:
+                    continue
+                if "t.me/" in target or "telegram." in target:
+                    continue
+            if "transfer.it" in target:
+                try:
+                    return transfer_it(target)
+                except Exception:
+                    continue
+            if (
+                any(
+                    x in target
+                    for x in ("pixeldrain.com", "pixeldra.in", "pixeldrain.dev")
+                )
+                and "/u/" in target
+            ):
+                try:
+                    return pixeldrain(target)
+                except Exception:
+                    continue
+            if any(x in target for x in ("buzzheavier.com", "bzzhr.co", "bzzhr.to")):
+                try:
+                    return buzzheavier(target)
+                except Exception:
+                    continue
+            try:
+                head_res = session.head(target, timeout=20)
+                if inner := parse_qs(urlparse(head_res.url).query).get("link"):
+                    target = inner[0]
+                    head_res = session.head(target, timeout=20)
+                if (
+                    head_res.status_code < 400
+                    and "text/html" not in head_res.headers.get("content-type", "")
+                ):
+                    return target
+                fallback = fallback or target
+            except Exception:
+                continue
+
+        if fallback:
+            return fallback
+    raise DirectDownloadLinkException("ERROR: File Not Found or Expired")
+
+
 def resolve_direct_server(server_data, idx=None):
     """Resolve either a user-selected server option or auto-pick the default one."""
     if idx is None:
@@ -824,10 +987,31 @@ def resolve_direct_server(server_data, idx=None):
     durl = opt.get("url", "")
     label = opt.get("label", "Server")
 
-    if kind in ("hubcloud", "direct"):
-        if any(x in durl for x in ("buzzheavier.com", "bzzhr.co", "bzzhr.to")):
-            return buzzheavier(durl)
+    if kind in ("hubcloud", "direct", "drivenext", "drivenext_link"):
         with CurlSession(impersonate="chrome") as session:
+            if kind == "drivenext_link":
+                try:
+                    durl = _unwrap_drivenext_link(session, durl, opt.get("referer", ""))
+                except Exception as e:
+                    raise DirectDownloadLinkException(
+                        f"ERROR: Selected server '{label}' failed: {e}"
+                    ) from e
+                if "t.me/" in durl or "telegram." in durl:
+                    raise DirectDownloadLinkException(
+                        f"ERROR: Selected server '{label}' redirects to Telegram, not a direct file"
+                    )
+            if any(x in durl for x in ("buzzheavier.com", "bzzhr.co", "bzzhr.to")):
+                return buzzheavier(durl)
+            if "transfer.it" in durl:
+                return transfer_it(durl)
+            if (
+                any(
+                    x in durl
+                    for x in ("pixeldrain.com", "pixeldra.in", "pixeldrain.dev")
+                )
+                and "/u/" in durl
+            ):
+                return pixeldrain(durl)
             try:
                 res = session.head(durl, timeout=20)
                 if inner := parse_qs(urlparse(res.url).query).get("link"):
@@ -848,7 +1032,8 @@ def resolve_direct_server(server_data, idx=None):
                     return target
                 target_domain = (urlparse(target).hostname or "").lower()
                 if not any(
-                    x in target_domain for x in ("hubcloud", "hubdrive", "gdflix")
+                    x in target_domain
+                    for x in ("hubcloud", "hubdrive", "gdflix", "drivenext")
                 ):
                     try:
                         return direct_link_generator(target, collect_servers=False)
