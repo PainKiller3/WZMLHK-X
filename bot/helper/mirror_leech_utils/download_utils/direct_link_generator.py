@@ -172,6 +172,8 @@ def direct_link_generator(link, collect_servers=False):
         return hubcloud(link, collect_servers=collect_servers)
     elif any(x in domain for x in ("drivenext", "apexes.workers.dev")):
         return drivenext(link, collect_servers=collect_servers)
+    elif "androidfilehost.com" in domain:
+        return androidfilehost(link, collect_servers=collect_servers)
     elif "devuploads" in domain:
         return devuploads(link)
     elif "lulacloud.com" in domain:
@@ -973,9 +975,104 @@ def drivenext(url, collect_servers=False):
     raise DirectDownloadLinkException("ERROR: File Not Found or Expired")
 
 
+def androidfilehost(url, collect_servers=False):
+    parsed = urlparse(url)
+    if parsed.path.startswith("/dl/"):
+        return url
+    qs = parse_qs(parsed.query)
+    fid = (qs.get("fid") or [""])[0].strip()
+    if not fid:
+        if "flid" in qs:
+            raise DirectDownloadLinkException(
+                "ERROR: AndroidFileHost folder links (flid) are not supported; pass a ?fid= file link"
+            )
+        raise DirectDownloadLinkException(
+            "ERROR: AndroidFileHost file ID (fid) not found"
+        )
+
+    page_url = f"https://androidfilehost.com/?fid={fid}"
+    with CurlSession(impersonate="chrome") as session:
+        res = session.get(page_url, allow_redirects=True)
+        tree = HTML(res.text)
+        filename = (tree.xpath("//input[@id='filename']/@value") or [""])[0].strip()
+        if not filename:
+            filename = (tree.xpath("//title/text()") or [""])[0].split("|")[0].strip()
+
+        mres = {}
+        last_err = None
+        for attempt in range(2):
+            try:
+                m_resp = session.post(
+                    "https://androidfilehost.com/libs/otf/mirrors.otf.php",
+                    data={
+                        "submit": "submit",
+                        "action": "getdownloadmirrors",
+                        "fid": fid,
+                    },
+                    headers={
+                        "X-Requested-With": "XMLHttpRequest",
+                        "Origin": "https://androidfilehost.com",
+                        "Referer": res.url or page_url,
+                        "Accept": "application/json, text/javascript, */*; q=0.01",
+                    },
+                )
+                if m_resp.text and m_resp.text.strip():
+                    mres = m_resp.json()
+                    break
+                last_err = f"empty response (HTTP {m_resp.status_code})"
+            except Exception as e:
+                last_err = e
+            if attempt == 0:
+                sleep(1.5)
+        if not mres:
+            raise DirectDownloadLinkException(
+                f"ERROR: AndroidFileHost mirror lookup failed: {last_err}"
+            )
+
+        mirrors = mres.get("MIRRORS") or []
+        options = [
+            {
+                "label": _clean_server_label(
+                    m.get("name") or m.get("abbrev"), m["url"]
+                ),
+                "url": m["url"],
+                "kind": "direct",
+            }
+            for m in mirrors
+            if m.get("url") and str(m.get("mirror_status", "1")) == "1"
+        ]
+        if not options:
+            raise DirectDownloadLinkException(
+                f"ERROR: {mres.get('MESSAGE') or 'No AndroidFileHost mirrors found'}"
+            )
+
+        if collect_servers and len(options) > 1:
+            return {
+                "_server_select": True,
+                "source": "AndroidFileHost",
+                "title": filename or fid,
+                "original_url": page_url,
+                "options": options,
+            }
+
+        if durl := _first_alive(session, [opt["url"] for opt in options]):
+            return durl
+    raise DirectDownloadLinkException("ERROR: AndroidFileHost download link not found")
+
+
 def resolve_direct_server(server_data, idx=None):
     """Resolve either a user-selected server option or auto-pick the default one."""
     if idx is None:
+        if server_data.get("source") == "AndroidFileHost":
+            urls = [
+                opt["url"]
+                for opt in (server_data.get("options") or [])
+                if opt.get("url")
+            ]
+            if urls:
+                with CurlSession(impersonate="chrome") as session:
+                    if durl := _first_alive(session, urls):
+                        return durl
         return direct_link_generator(server_data["original_url"], collect_servers=False)
 
     options = server_data.get("options") or []
