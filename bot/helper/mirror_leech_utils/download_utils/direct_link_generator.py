@@ -649,31 +649,40 @@ def lulacloud(url):
         raise DirectDownloadLinkException(f"ERROR: {str(e)}") from e
 
 
-def devuploads(url):
-    """
-    Generate a direct download link for devuploads.com URLs.
-    @param url: URL from devuploads.com
-    @return: Direct download link
-    """
+def _parse_devuploads_html(res, error_msg):
+    if res.status_code >= 400:
+        raise DirectDownloadLinkException(f"{error_msg} (HTTP {res.status_code})")
+    if not res.text or not res.text.strip():
+        raise DirectDownloadLinkException(error_msg)
+    html = HTML(res.text)
+    if html is None:
+        raise DirectDownloadLinkException(error_msg)
+    return html
+
+
+def _devuploads_primary(url):
     with Session() as session:
-        res = session.get(url)
-        html = HTML(res.text)
-        if not html.xpath("//input[@name]"):
+        res = session.get(url, timeout=20)
+        html = _parse_devuploads_html(res, "ERROR: Unable to find link data")
+        inputs = html.xpath("//input[@name]")
+        if not inputs:
             raise DirectDownloadLinkException("ERROR: Unable to find link data")
-        data = {i.get("name"): i.get("value") for i in html.xpath("//input[@name]")}
-        res = session.post("https://gujjukhabar.in/", data=data)
-        html = HTML(res.text)
-        if not html.xpath("//input[@name]"):
+        data = {i.get("name"): i.get("value") for i in inputs}
+        res = session.post("https://gujjukhabar.in/", data=data, timeout=20)
+        html = _parse_devuploads_html(res, "ERROR: Unable to find link data")
+        inputs = html.xpath("//input[@name]")
+        if not inputs:
             raise DirectDownloadLinkException("ERROR: Unable to find link data")
-        data = {i.get("name"): i.get("value") for i in html.xpath("//input[@name]")}
+        data = {i.get("name"): i.get("value") for i in inputs}
         resp = session.get(
             "https://du2.devuploads.com/dlhash.php",
             headers={
                 "Origin": "https://gujjukhabar.in",
                 "Referer": "https://gujjukhabar.in/",
             },
+            timeout=20,
         )
-        if not resp.text:
+        if resp.status_code >= 400 or not resp.text.strip():
             raise DirectDownloadLinkException("ERROR: Unable to find ipp value")
         data["ipp"] = resp.text.strip()
         if not data.get("rand"):
@@ -685,16 +694,85 @@ def devuploads(url):
                 "Origin": "https://gujjukhabar.in",
                 "Referer": "https://gujjukhabar.in/",
             },
+            timeout=20,
         )
-        if not randpost:
+        if randpost.status_code >= 400 or not randpost.text.strip():
             raise DirectDownloadLinkException("ERROR: Unable to find xd value")
         data["xd"] = randpost.text.strip()
-        res = session.post(url, data=data)
-        html = HTML(res.text)
-        if not html.xpath("//input[@name='orilink']/@value"):
-            raise DirectDownloadLinkException("ERROR: Unable to find Direct Link")
+        res = session.post(url, data=data, timeout=20)
+        html = _parse_devuploads_html(res, "ERROR: Unable to find Direct Link")
         direct_link = html.xpath("//input[@name='orilink']/@value")
+        if not direct_link:
+            raise DirectDownloadLinkException("ERROR: Unable to find Direct Link")
         return direct_link[0]
+
+
+def _devuploads_fallback(url):
+    path_parts = [p for p in urlparse(url).path.strip("/").split("/") if p]
+    if not path_parts:
+        return "", "invalid URL"
+    file_code = (
+        path_parts[1] if path_parts[0] == "d" and len(path_parts) > 1 else path_parts[0]
+    )
+    file_code = file_code.removesuffix(".html")
+    if not file_code:
+        return "", "invalid URL"
+    fallback_url = f"https://devuploads.dzhq.workers.dev/{quote(file_code, safe='')}"
+    try:
+        with Session() as session:
+            res = session.get(
+                fallback_url,
+                stream=True,
+                allow_redirects=False,
+                timeout=20,
+            )
+            try:
+                content_type = res.headers.get("content-type", "").lower()
+                if 300 <= res.status_code < 400:
+                    if res.headers.get("location"):
+                        return fallback_url, ""
+                    return "", f"HTTP {res.status_code}"
+                if res.status_code < 300:
+                    if "text/html" not in content_type:
+                        return fallback_url, ""
+                    return "", "unexpected HTML response"
+                reason = f"HTTP {res.status_code}"
+                content_length = res.headers.get("content-length", "")
+                if (
+                    "text/plain" in content_type
+                    and content_length.isdigit()
+                    and 0 < int(content_length) <= 256
+                ):
+                    detail = " ".join((res.text or "").split())[:80]
+                    if detail:
+                        reason = f"{reason}: {detail}"
+                return "", reason
+            finally:
+                res.close()
+    except Exception as e:
+        return "", " ".join(str(e).split())[:80] or e.__class__.__name__
+
+
+def devuploads(url):
+    """
+    Generate a direct download link for devuploads.com URLs.
+    @param url: URL from devuploads.com
+    @return: Direct download link
+    """
+    try:
+        return _devuploads_primary(url)
+    except Exception as e:
+        fallback_url, fallback_error = _devuploads_fallback(url)
+        if fallback_url:
+            return fallback_url
+        primary_error = (
+            str(e).removeprefix("ERROR: ").strip()
+            if isinstance(e, DirectDownloadLinkException)
+            else e.__class__.__name__
+        )
+        raise DirectDownloadLinkException(
+            f"ERROR: DevUploads failed ({primary_error}; fallback: {fallback_error})"
+        ) from e
 
 
 def uploadhaven(url):
