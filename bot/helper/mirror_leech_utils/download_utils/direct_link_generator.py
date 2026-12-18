@@ -456,13 +456,25 @@ def _hubcloud_server_options(session, url):
         seen = set()
         for anchor in tree.xpath("//a[contains(@class, 'btn-lg')]"):
             href = (anchor.get("href") or "").strip()
-            if not href.startswith("http") or "vdplay" in href or href in seen:
+            if (
+                not href.startswith("http")
+                or "vdplay" in href
+                or "/tg/go" in href
+                or "t.me/" in href
+                or "telegram." in href
+                or href in seen
+            ):
                 continue
             label = _clean_server_label("".join(anchor.itertext()), href)
             low_label = label.lower()
             if any(
                 skip in low_label
-                for skip in ("watch online", "stream online", "play online")
+                for skip in (
+                    "watch online",
+                    "stream online",
+                    "play online",
+                    "download from telegram",
+                )
             ):
                 continue
             seen.add(href)
@@ -477,21 +489,48 @@ def _hubcloud_links(session, url):
     return [opt["url"] for opt in options]
 
 
+def _probe_direct_url(session, durl):
+    """Probe a candidate direct URL via HEAD, falling back to a 1-byte GET on 403/405."""
+    res = session.head(durl, timeout=20)
+    if inner := parse_qs(urlparse(res.url).query).get("link"):
+        durl = inner[0]
+        res = session.head(durl, timeout=20)
+    status = res.status_code
+    ct = res.headers.get("content-type", "")
+    final_url = res.url or durl
+    if status in (403, 405):
+        # S3/R2 presigned URLs are signed for GET only and reject HEAD with 403/405.
+        get_res = session.get(
+            durl, headers={"Range": "bytes=0-0"}, stream=True, timeout=20
+        )
+        try:
+            status = get_res.status_code
+            ct = get_res.headers.get("content-type", "")
+            final_url = get_res.url or durl
+        finally:
+            get_res.close()
+    return durl, status, ct, final_url
+
+
 def _first_alive(session, links):
     fallback = ""
     for durl in links:
         try:
             if "bzzhr.co" in durl:
                 return buzzheavier(durl)
-            res = session.head(durl, timeout=20)
-            if inner := parse_qs(urlparse(res.url).query).get("link"):
-                durl = inner[0]
-                res = session.head(durl, timeout=20)
-            if res.status_code < 400 and "text/html" not in res.headers.get(
-                "content-type", ""
-            ):
+            durl, status, ct, final_url = _probe_direct_url(session, durl)
+            if status < 400 and "text/html" not in ct:
+                if (
+                    any(
+                        x in final_url
+                        for x in ("pixeldrain.com", "pixeldra.in", "pixeldrain.dev")
+                    )
+                    and "/u/" in final_url
+                ):
+                    return pixeldrain(final_url)
                 return durl
-            fallback = fallback or durl
+            if status < 400:
+                fallback = fallback or durl
         except Exception:
             continue
     return fallback
@@ -1137,30 +1176,33 @@ def resolve_direct_server(server_data, idx=None):
                 return buzzheavier(durl)
             if "transfer.it" in durl:
                 return transfer_it(durl)
-            if (
-                any(
-                    x in durl
-                    for x in ("pixeldrain.com", "pixeldra.in", "pixeldrain.dev")
-                )
-                and "/u/" in durl
-            ):
-                return pixeldrain(durl)
             try:
-                res = session.head(durl, timeout=20)
-                if inner := parse_qs(urlparse(res.url).query).get("link"):
-                    durl = inner[0]
-                    res = session.head(durl, timeout=20)
+                durl, status, ct, target = _probe_direct_url(session, durl)
             except Exception as e:
                 raise DirectDownloadLinkException(
                     f"ERROR: Selected server '{label}' failed: {e}"
                 ) from e
-            ct = res.headers.get("content-type", "")
-            if res.status_code >= 400 and res.status_code != 405:
+            if status >= 400:
                 raise DirectDownloadLinkException(
-                    f"ERROR: Selected server '{label}' returned HTTP {res.status_code}"
+                    f"ERROR: Selected server '{label}' returned HTTP {status}"
                 )
+            pd_url = (
+                target
+                if any(
+                    x in target
+                    for x in ("pixeldrain.com", "pixeldra.in", "pixeldrain.dev")
+                )
+                else durl
+            )
+            if (
+                any(
+                    x in pd_url
+                    for x in ("pixeldrain.com", "pixeldra.in", "pixeldrain.dev")
+                )
+                and "/u/" in pd_url
+            ):
+                return pixeldrain(pd_url)
             if "text/html" in ct:
-                target = res.url or durl
                 if is_gdrive_link(target) or "drive.usercontent.google.com" in target:
                     return target
                 target_domain = (urlparse(target).hostname or "").lower()
