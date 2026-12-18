@@ -9,7 +9,7 @@ from re import findall, match, search, sub
 from requests import Session, post, get
 from requests.adapters import HTTPAdapter
 from time import sleep, time
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, urlencode, urlparse
 from urllib3.util.retry import Retry
 from uuid import uuid4
 from base64 import b64decode, b64encode
@@ -19,7 +19,7 @@ from ....core.config_manager import Config
 from ...ext_utils.exceptions import DirectDownloadLinkException
 from ...ext_utils.help_messages import PASSWORD_ERROR_MESSAGE
 from ...ext_utils.links_utils import is_gdrive_link, is_share_link
-from ...ext_utils.status_utils import speed_string_to_bytes
+from ...ext_utils.status_utils import get_readable_file_size, speed_string_to_bytes
 from .url_shortener_bypass import bypass_shortener, is_url_shortener
 
 user_agent = (
@@ -302,7 +302,7 @@ def direct_link_generator(link, collect_servers=False):
             "terabox.club",
         ]
     ):
-        return terabox(link)
+        return terabox(link, collect_servers=collect_servers)
     elif any(
         x in domain
         for x in [
@@ -1073,7 +1073,18 @@ def resolve_direct_server(server_data, idx=None):
                 with CurlSession(impersonate="chrome") as session:
                     if durl := _first_alive(session, urls):
                         return durl
-        return direct_link_generator(server_data["original_url"], collect_servers=False)
+        if server_data.get("source") == "TeraBox (PixelDrop)":
+            options = server_data.get("options") or []
+            if options:
+                idx = 0
+            else:
+                return direct_link_generator(
+                    server_data["original_url"], collect_servers=False
+                )
+        else:
+            return direct_link_generator(
+                server_data["original_url"], collect_servers=False
+            )
 
     options = server_data.get("options") or []
     if not (0 <= idx < len(options)):
@@ -1205,6 +1216,14 @@ def resolve_direct_server(server_data, idx=None):
 
     if kind == "gdflix_mirror":
         return direct_link_generator(durl, collect_servers=False)
+
+    if kind == "pixeldrop_ref":
+        data = _pixeldrop_request(durl, ref=opt.get("ref"))
+        if direct := data.get("direct"):
+            return direct
+        raise DirectDownloadLinkException(
+            f"ERROR: {data.get('message') or 'TeraBox preview only (direct download unavailable)'}"
+        )
 
     return durl
 
@@ -1714,8 +1733,103 @@ def uploadee(url):
         raise DirectDownloadLinkException("ERROR: Direct Link not found")
 
 
-def terabox(url):
+_PIXELDROP_API = "https://pixeldrop.hlinks.sbs/api"
+_PIXELDROP_HOSTS = {
+    "terabox.com",
+    "www.terabox.com",
+    "1024terabox.com",
+    "www.1024terabox.com",
+    "1024tera.com",
+    "www.1024tera.com",
+}
 
+
+def _normalize_pixeldrop_url(url: str) -> str:
+    parsed = urlparse(url.strip())
+    host = (parsed.hostname or "").lower()
+    if host not in _PIXELDROP_HOSTS:
+        host = "www.terabox.com"
+    qs = parse_qs(parsed.query)
+    query = urlencode({"surl": qs["surl"][0]}) if "surl" in qs and qs["surl"] else ""
+    path = parsed.path or "/"
+    return f"https://{host}{path}" + (f"?{query}" if query else "")
+
+
+def _pixeldrop_request(share_url: str, ref: str | None = None) -> dict:
+    payload = {"url": share_url}
+    if ref:
+        payload["ref"] = ref
+    with CurlSession(impersonate="chrome", timeout=30) as session:
+        try:
+            resp = session.post(
+                _PIXELDROP_API,
+                json=payload,
+                headers={"Content-Type": "application/json"},
+            )
+            data = resp.json()
+        except Exception as e:
+            raise DirectDownloadLinkException(
+                f"ERROR: PixelDrop API request failed: {e}"
+            ) from e
+    if resp.status_code >= 400:
+        err = data.get("error") if isinstance(data, dict) else None
+        raise DirectDownloadLinkException(
+            f"ERROR: PixelDrop - {err or f'HTTP {resp.status_code}'}"
+        )
+    if not isinstance(data, dict):
+        raise DirectDownloadLinkException(
+            "ERROR: PixelDrop returned unexpected payload"
+        )
+    return data
+
+
+def _terabox_pixeldrop(url: str, collect_servers: bool = False):
+    clean_url = _normalize_pixeldrop_url(url)
+    data = _pixeldrop_request(clean_url)
+
+    if items := data.get("items"):
+        if collect_servers and len(items) > 1:
+            options = []
+            for it in items:
+                ref = it.get("ref")
+                if not ref:
+                    continue
+                name = str(it.get("name") or "File").strip()
+                size_bytes = int(it.get("bytes") or 0)
+                sz = get_readable_file_size(size_bytes) if size_bytes > 0 else ""
+                label = f"{name[:26]} ({sz})" if sz else name[:40]
+                options.append(
+                    {
+                        "label": label[:40],
+                        "url": clean_url,
+                        "ref": ref,
+                        "kind": "pixeldrop_ref",
+                    }
+                )
+            if len(options) > 1:
+                return {
+                    "_server_select": True,
+                    "source": "TeraBox (PixelDrop)",
+                    "title": f"{len(options)} files in share",
+                    "original_url": url,
+                    "options": options,
+                }
+        first_ref = next((it.get("ref") for it in items if it.get("ref")), None)
+        if not first_ref:
+            raise DirectDownloadLinkException(
+                "ERROR: PixelDrop returned no selectable files"
+            )
+        data = _pixeldrop_request(clean_url, ref=first_ref)
+
+    if direct := data.get("direct"):
+        return direct
+
+    raise DirectDownloadLinkException(
+        f"ERROR: {data.get('message') or 'TeraBox preview only (direct download unavailable)'}"
+    )
+
+
+def terabox(url, collect_servers=False):
     if "/file/" in url:
         return url
 
@@ -2018,10 +2132,7 @@ def terabox(url):
 
     cookies = __load_cookies()
     if not cookies:
-        raise DirectDownloadLinkException(
-            "ERROR: Terabox needs login cookies. Export your terabox.com "
-            "cookies (netscape format, must contain ndus) into terabox.txt"
-        )
+        return _terabox_pixeldrop(url, collect_servers=collect_servers)
     return __crawl_with_cookies(cookies)
 
 
