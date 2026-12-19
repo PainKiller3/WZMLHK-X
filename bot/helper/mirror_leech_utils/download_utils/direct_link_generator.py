@@ -233,7 +233,7 @@ def direct_link_generator(link):
         return streamvid(link)
     elif "shrdsk.me" in domain:
         return shrdsk(link)
-    elif "u.pcloud.link" in domain:
+    elif any(x in domain for x in ("u.pcloud.link", "e.pcloud.link", "e.ploud.link")):
         return pcloud(link)
     elif "qiwi.gg" in domain:
         return qiwi(link)
@@ -2942,12 +2942,15 @@ def streamhub(url):
 
 
 def pcloud(url):
+    parsed = urlparse(url.strip())
+    if (parsed.hostname or "").lower() == "e.ploud.link":
+        url = parsed._replace(netloc="e.pcloud.link").geturl()
     with create_scraper() as session:
         try:
             res = session.get(url)
         except Exception as e:
             raise DirectDownloadLinkException(f"ERROR: {e.__class__.__name__}") from e
-    if link := findall(r".downloadlink.:..(https:.*)..", res.text):
+    if link := findall(r'"downloadlink"\s*:\s*"([^"]+)"', res.text):
         return link[0].replace(r"\/", "/")
     raise DirectDownloadLinkException("ERROR: Direct link not found")
 
