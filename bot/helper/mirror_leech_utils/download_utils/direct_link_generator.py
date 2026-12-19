@@ -19,7 +19,7 @@ from ....core.config_manager import Config
 from ...ext_utils.exceptions import DirectDownloadLinkException
 from ...ext_utils.help_messages import PASSWORD_ERROR_MESSAGE
 from ...ext_utils.links_utils import is_share_link
-from ...ext_utils.status_utils import speed_string_to_bytes
+from ...ext_utils.status_utils import get_readable_file_size, speed_string_to_bytes
 from .url_shortener_bypass import bypass_shortener, is_url_shortener
 
 user_agent = (
@@ -143,7 +143,7 @@ debrid_link_supported_sites = [
 ]
 
 
-def direct_link_generator(link):
+def direct_link_generator(link, collect_servers=False):
     """direct links generator"""
     domain = urlparse(link).hostname
     if not domain:
@@ -151,7 +151,7 @@ def direct_link_generator(link):
     elif is_url_shortener(domain):
         resolved = bypass_shortener(link)
         try:
-            return direct_link_generator(resolved)
+            return direct_link_generator(resolved, collect_servers=collect_servers)
         except DirectDownloadLinkException as e:
             if str(e).startswith("ERROR: No Direct link function found"):
                 return resolved
@@ -165,13 +165,13 @@ def direct_link_generator(link):
     elif any(x in domain for x in ("buzzheavier.com", "bzzhr.co", "bzzhr.to")):
         return buzzheavier(link)
     elif any(x in domain for x in ("gdflix", "gdlink.dev")):
-        return gdflix(link)
+        return gdflix(link, collect_servers=collect_servers)
     elif any(x in domain for x in ("drivenext", "apexes.workers.dev")):
-        return drivenext(link)
+        return drivenext(link, collect_servers=collect_servers)
     elif "hubdrive" in domain:
-        return hubdrive(link)
+        return hubdrive(link, collect_servers=collect_servers)
     elif "hubcloud" in domain:
-        return hubcloud(link)
+        return hubcloud(link, collect_servers=collect_servers)
     elif "devuploads" in domain:
         return devuploads(link)
     elif "lulacloud.com" in domain:
@@ -189,7 +189,7 @@ def direct_link_generator(link):
     elif "sourceforge.net" in domain:
         return sourceforge(link)
     elif "androidfilehost.com" in domain:
-        return androidfilehost(link)
+        return androidfilehost(link, collect_servers=collect_servers)
     elif "github.com" in domain:
         return github(link)
     elif "transfer.it" in domain:
@@ -313,7 +313,7 @@ def direct_link_generator(link):
             "terabox.club",
         ]
     ):
-        return terabox(link)
+        return terabox(link, collect_servers=collect_servers)
     elif any(
         x in domain
         for x in [
@@ -387,7 +387,7 @@ def get_captcha_token(session, params):
         return token[0]
 
 
-def androidfilehost(url):
+def androidfilehost(url, collect_servers=False):
     parsed = urlparse(url.strip())
     if parsed.path.startswith("/dl/"):
         return url.strip()
@@ -402,7 +402,17 @@ def androidfilehost(url):
     page_url = f"https://androidfilehost.com/?fid={fid}"
     with CurlSession(impersonate="chrome") as session:
         try:
-            session.get(page_url, allow_redirects=True, timeout=20)
+            page_res = session.get(page_url, allow_redirects=True, timeout=20)
+            page_tree = HTML(page_res.text)
+            title = (
+                (
+                    page_tree.xpath("//input[@id='filename']/@value")
+                    or page_tree.xpath("//title/text()")
+                    or [fid]
+                )[0]
+                .split("|")[0]
+                .strip()
+            )
             resp = {}
             for attempt in range(2):
                 m_resp = session.post(
@@ -427,13 +437,25 @@ def androidfilehost(url):
                     sleep(1.5)
         except Exception as e:
             raise DirectDownloadLinkException(f"ERROR: {e.__class__.__name__}") from e
-        mirrors = [
-            m["url"]
+        options = [
+            {
+                "label": (m.get("name") or m.get("abbrev") or "Mirror").strip()[:40],
+                "url": m["url"],
+                "kind": "direct",
+            }
             for m in resp.get("MIRRORS", [])
             if m.get("url", "").startswith("http")
             and str(m.get("mirror_status", "1")) == "1"
         ]
-        if durl := _first_alive(session, mirrors):
+        if collect_servers and len(options) > 1:
+            return {
+                "_server_select": True,
+                "source": "AndroidFileHost",
+                "title": title,
+                "original_url": page_url,
+                "options": options,
+            }
+        if durl := _first_alive(session, [o["url"] for o in options]):
             return durl
     raise DirectDownloadLinkException("ERROR: File Not Found or No Mirrors Available")
 
@@ -493,18 +515,47 @@ def transfer_it(url):
     return durl
 
 
-def _hubcloud_links(session, url):
+def _clean_server_label(text, fallback_url):
+    label = " ".join((text or "").split())
+    if label.lower().startswith("download "):
+        label = label[9:].strip()
+    if label.startswith("[") and label.endswith("]") and len(label) > 2:
+        label = label[1:-1].strip()
+    if not label:
+        label = _mirror_label(fallback_url)
+    return label[:40]
+
+
+def _hubcloud_server_options(session, url):
+    title = ""
+    items = []
     try:
         tree = HTML(session.get(url).text)
+        if t := tree.xpath("//title/text()"):
+            title = t[0].split("|")[-1].strip()
         if gen := tree.xpath("//a[@id='download']/@href"):
             tree = HTML(session.get(gen[0]).text)
-        return [
-            h
-            for h in tree.xpath("//a[contains(@class, 'btn-lg')]/@href")
-            if h.startswith("http") and "vdplay" not in h
-        ]
+            if not title and (t := tree.xpath("//title/text()")):
+                title = t[0].split("|")[-1].strip()
+        for anchor in tree.xpath("//a[contains(@class, 'btn-lg')]"):
+            href = (anchor.get("href") or "").strip()
+            if not href.startswith("http") or "vdplay" in href:
+                continue
+            label = _clean_server_label("".join(anchor.itertext()), href)
+            if any(
+                skip in label.lower()
+                for skip in ("watch online", "stream online", "play online")
+            ):
+                continue
+            items.append((href, label))
     except Exception:
-        return []
+        return [], title
+    return items, title
+
+
+def _hubcloud_links(session, url):
+    items, _ = _hubcloud_server_options(session, url)
+    return [href for href, _ in items]
 
 
 def _hubcloud_tbox(session, zd_url):
@@ -570,7 +621,73 @@ def _first_alive(session, links, with_kind=False):
     return ("", False) if with_kind else ""
 
 
-def hubcloud(url):
+def _mirror_label(url):
+    low = url.lower()
+    if "/drive/zd/" in low:
+        return "TBOX (ZIP)"
+    if "r2.cloudflarestorage.com" in low or ".r2.dev" in low:
+        return "Cloud R2"
+    if "pixeldrain" in low:
+        return "PixelDrain"
+    if "fuckingfast" in low:
+        return "FuckingFast"
+    if "bzzhr." in low or "buzzheavier" in low:
+        return "Buzzheavier"
+    if "transfer.it" in low:
+        return "transfer.it (MEGA)"
+    if "gofile.io" in low or "goflix." in low:
+        return "GoFile"
+    if "workers.dev" in low:
+        return "Fast Cloud"
+    if "instadl" in low or "instant" in low:
+        return "Instant DL"
+    host = (urlparse(url).hostname or "Mirror").removeprefix("www.")
+    return host[:32]
+
+
+def _build_mirror_options(links):
+    options = []
+    seen = set()
+    for entry in links:
+        if isinstance(entry, tuple):
+            durl, custom_label = entry
+        else:
+            durl, custom_label = entry, ""
+        if (
+            not durl
+            or durl in seen
+            or any(x in durl for x in ("/tg/go", "telegram.me/", "t.me/"))
+        ):
+            continue
+        seen.add(durl)
+        low = durl.lower()
+        if "/drive/zd/" in low:
+            kind = "hubcloud_tbox"
+        elif "bzzhr.co" in low:
+            kind = "buzzheavier"
+        elif any(x in low for x in ("fuckingfast.co", "fuckingfast.net")):
+            kind = "fuckingfast"
+        elif "pixeldrain" in low and "/u/" in low:
+            kind = "pixeldrain"
+        elif "transfer.it" in low:
+            kind = "transferit"
+        elif "gofile.io" in low:
+            kind = "gofile"
+        elif "goflix." in low:
+            kind = "gdflix_goflix"
+        else:
+            kind = "direct"
+        options.append(
+            {
+                "label": custom_label or _mirror_label(durl),
+                "url": durl,
+                "kind": kind,
+            }
+        )
+    return options
+
+
+def hubcloud(url, collect_servers=False):
     with CurlSession(impersonate="chrome") as session:
         if "/packs/" in url:
             res = session.get(url, allow_redirects=True, timeout=20)
@@ -629,12 +746,26 @@ def hubcloud(url):
                     "ERROR: No files could be resolved in pack"
                 )
             return details
-        if durl := _first_alive(session, _hubcloud_links(session, url)):
+        if collect_servers:
+            items, page_title = _hubcloud_server_options(session, url)
+            options = _build_mirror_options(items)
+            if len(options) > 1:
+                return {
+                    "_server_select": True,
+                    "source": "HubCloud",
+                    "title": page_title
+                    or urlparse(url).path.rstrip("/").rsplit("/", 1)[-1],
+                    "original_url": url,
+                    "options": options,
+                }
+            if durl := _first_alive(session, [href for href, _ in items]):
+                return durl
+        elif durl := _first_alive(session, _hubcloud_links(session, url)):
             return durl
     raise DirectDownloadLinkException("ERROR: File Not Found or Expired")
 
 
-def hubdrive(url):
+def hubdrive(url, collect_servers=False):
     parsed = urlparse(url)
     file_id = parsed.path.rstrip("/").rsplit("/", 1)[-1]
     host = f"{parsed.scheme}://{parsed.netloc}"
@@ -682,14 +813,30 @@ def hubdrive(url):
                 links.append(gd)
         except Exception:
             pass
+        labeled = [(gd, "Direct / Instant DL") for gd in links]
         if mirror := tree.xpath("//a[contains(@href, 'hubcloud')]/@href"):
-            links += _hubcloud_links(session, mirror[0])
+            hc_items, _ = _hubcloud_server_options(session, mirror[0])
+            labeled += hc_items
+            links += [href for href, _ in hc_items]
+        if collect_servers:
+            options = _build_mirror_options(labeled)
+            if len(options) > 1:
+                title = (tree.xpath("//title/text()") or [""])[0].split("|")[
+                    -1
+                ].strip() or file_id
+                return {
+                    "_server_select": True,
+                    "source": "HubDrive",
+                    "title": title,
+                    "original_url": url,
+                    "options": options,
+                }
         if durl := _first_alive(session, links):
             return durl
     raise DirectDownloadLinkException("ERROR: File Not Found or Expired")
 
 
-def gdflix(url):
+def gdflix(url, collect_servers=False):
     def _alive(session, durl):
         if not durl or not durl.startswith("http"):
             return ""
@@ -758,6 +905,51 @@ def gdflix(url):
             if not details["contents"]:
                 raise DirectDownloadLinkException("ERROR: No files found in pack")
             return details
+        title = (tree.xpath("//title/text()") or [""])[0].split("|", 1)[-1].strip()
+        if collect_servers:
+            options = []
+            seen = set()
+            for sel, label, kind in (
+                (
+                    "//a[contains(@href, 'instant') or contains(@href, 'instadl') or contains(., 'Instant DL')]/@href",
+                    "Instant DL",
+                    "gdflix_instant",
+                ),
+                (
+                    "//a[contains(@href, '/cloud/')]/@href",
+                    "Fast Cloud",
+                    "gdflix_cloud",
+                ),
+                ("//a[contains(@href, '.r2.dev')]/@href", "Cloud R2", "gdflix_r2"),
+                (
+                    "//a[contains(@href, 'pixeldrain.')]/@href",
+                    "PixelDrain",
+                    "pixeldrain",
+                ),
+                ("//a[contains(@href, 'gofile.io')]/@href", "GoFile", "gofile"),
+                (
+                    "//a[contains(@href, 'goflix.')]/@href",
+                    "GoFile (Multiup)",
+                    "gdflix_goflix",
+                ),
+            ):
+                for href in tree.xpath(sel):
+                    full = href if href.startswith("http") else f"{host}{href}"
+                    if full in seen:
+                        continue
+                    seen.add(full)
+                    opt = {"label": label, "url": full, "kind": kind}
+                    if kind == "gdflix_r2" and title:
+                        opt["title"] = title
+                    options.append(opt)
+            if len(options) > 1:
+                return {
+                    "_server_select": True,
+                    "source": "GDFlix",
+                    "title": title or urlparse(url).path.rstrip("/").rsplit("/", 1)[-1],
+                    "original_url": url,
+                    "options": options,
+                }
         if instant := tree.xpath(
             "//a[contains(@href, 'instant') or contains(@href, 'instadl') or contains(., 'Instant DL')]/@href"
         ):
@@ -831,7 +1023,7 @@ def gdflix(url):
         raise DirectDownloadLinkException("ERROR: File Not Found or Expired")
 
 
-def _drivenext_file(session, url):
+def _drivenext_file(session, url, collect_servers=False):
     res = session.get(url, allow_redirects=True, timeout=20)
     parsed = urlparse(res.url)
     base = f"{parsed.scheme}://{parsed.netloc}"
@@ -863,10 +1055,23 @@ def _drivenext_file(session, url):
             href = href.strip()
             if href.startswith("http") and href not in candidates:
                 candidates.append(href)
+    if collect_servers:
+        options = _build_mirror_options(candidates)
+        if len(options) > 1:
+            title = (tree.xpath("//title/text()") or [""])[0].removeprefix(
+                "DriveNext - "
+            ).strip() or token
+            return {
+                "_server_select": True,
+                "source": "DriveNext",
+                "title": title,
+                "original_url": url,
+                "options": options,
+            }
     return _first_alive(session, candidates)
 
 
-def drivenext(url):
+def drivenext(url, collect_servers=False):
     with CurlSession(impersonate="chrome") as session:
         if "/pack/" in url:
             res = session.get(url, allow_redirects=True, timeout=20)
@@ -905,9 +1110,114 @@ def drivenext(url):
             if not details["contents"]:
                 raise DirectDownloadLinkException("ERROR: No files found in pack")
             return details
-        if durl := _drivenext_file(session, url):
-            return durl
+        if result := _drivenext_file(session, url, collect_servers=collect_servers):
+            return result
     raise DirectDownloadLinkException("ERROR: File Not Found or Expired")
+
+
+def resolve_direct_server(server_data, idx=None):
+    """Resolve either a user-selected server option or auto-pick the best one."""
+    options = server_data.get("options") or []
+    if idx is None:
+        if server_data.get("source") == "AndroidFileHost" and options:
+            with CurlSession(impersonate="chrome") as session:
+                if durl := _first_alive(session, [o["url"] for o in options]):
+                    return durl
+        return direct_link_generator(server_data["original_url"], collect_servers=False)
+
+    if not (0 <= idx < len(options)):
+        raise DirectDownloadLinkException("ERROR: Invalid server selection")
+    opt = options[idx]
+    durl = opt["url"]
+    kind = opt.get("kind", "direct")
+
+    if kind == "pixeldrain":
+        return pixeldrain(durl)
+    if kind == "buzzheavier":
+        return buzzheavier(durl)
+    if kind == "fuckingfast":
+        return fuckingfast_dl(durl)
+    if kind == "transferit":
+        return transfer_it(durl)
+    if kind == "gofile":
+        return gofile(durl)
+    if kind == "pixeldrop_ref":
+        with CurlSession(impersonate="chrome") as session:
+            try:
+                ir = session.post(
+                    "https://pixeldrop.hlinks.sbs/api",
+                    json={"url": durl, "ref": opt.get("ref", "")},
+                    timeout=30,
+                ).json()
+            except Exception as e:
+                raise DirectDownloadLinkException(
+                    f"ERROR: PixelDrop request failed: {e.__class__.__name__}"
+                ) from e
+        if direct := ir.get("direct"):
+            name = ir.get("name") or opt.get("title") or "terabox_file"
+            size = int(ir.get("bytes") or 0)
+            return {
+                "contents": [{"path": "", "filename": name, "url": direct}],
+                "title": name,
+                "total_size": size,
+                "header": "Accept-Encoding: identity",
+            }
+        raise DirectDownloadLinkException(
+            f"ERROR: {ir.get('message') or ir.get('error') or 'TeraBox download unavailable'}"
+        )
+
+    with CurlSession(impersonate="chrome") as session:
+        if kind == "hubcloud_tbox":
+            if resolved := _hubcloud_tbox(session, durl):
+                return resolved
+            raise DirectDownloadLinkException(
+                "ERROR: TBOX server not ready yet, try another server"
+            )
+        if kind == "gdflix_instant":
+            ir = session.get(durl, allow_redirects=False, timeout=15)
+            if loc := ir.headers.get("location", "").strip():
+                return (parse_qs(urlparse(loc).query).get("url") or [loc])[0]
+            raise DirectDownloadLinkException("ERROR: Instant DL link unavailable")
+        if kind == "gdflix_cloud":
+            cr = session.get(durl, allow_redirects=True, timeout=20)
+            for btn in HTML(cr.text).xpath(
+                "//a[contains(., 'Cloud Resume Download') or contains(@class, 'btn')]/@href"
+            ):
+                if btn.startswith("http"):
+                    return btn.replace(" ", "%20")
+            raise DirectDownloadLinkException("ERROR: Fast Cloud link unavailable")
+        if kind == "gdflix_r2":
+            valid = durl.replace(" ", "%20")
+            title = opt.get("title", "")
+            if (
+                title
+                and "." in title
+                and not urlparse(valid)
+                .path.rsplit("/", 1)[-1]
+                .endswith(title.rsplit(".", 1)[-1])
+            ):
+                size = 0
+                try:
+                    hr = session.head(valid, allow_redirects=True, timeout=15)
+                    if cl := hr.headers.get("content-length"):
+                        size = int(cl)
+                except Exception:
+                    pass
+                return {
+                    "contents": [{"path": "", "filename": title, "url": valid}],
+                    "title": title,
+                    "total_size": size,
+                }
+            return valid
+        if kind == "gdflix_goflix":
+            mr = session.get(durl, allow_redirects=True, timeout=20)
+            for gf in HTML(mr.text).xpath("//a[contains(@href, 'gofile.io')]/@href"):
+                try:
+                    return gofile(gf)
+                except Exception:
+                    continue
+            raise DirectDownloadLinkException("ERROR: GoFile mirror unavailable")
+        return durl.replace(" ", "%20")
 
 
 def buzzheavier(url):
@@ -1609,7 +1919,7 @@ def uploadee(url):
         raise DirectDownloadLinkException("ERROR: Direct Link not found")
 
 
-def terabox(url):
+def terabox(url, collect_servers=False):
     if "/file/" in url:
         return url
 
@@ -1950,6 +2260,33 @@ def terabox(url):
                     "header": "Accept-Encoding: identity",
                 }
             if items := data.get("items"):
+                if collect_servers and len(items) > 1:
+                    options = []
+                    for item in items:
+                        ref = item.get("ref")
+                        if not ref:
+                            continue
+                        fname = str(item.get("name") or "File").strip()
+                        fsize = int(item.get("bytes") or 0)
+                        sz = get_readable_file_size(fsize) if fsize > 0 else ""
+                        label = f"{fname[:26]} ({sz})" if sz else fname[:38]
+                        options.append(
+                            {
+                                "label": label,
+                                "url": clean_url,
+                                "ref": ref,
+                                "title": fname,
+                                "kind": "pixeldrop_ref",
+                            }
+                        )
+                    if len(options) > 1:
+                        return {
+                            "_server_select": True,
+                            "source": "TeraBox (PixelDrop)",
+                            "title": f"{len(options)} files",
+                            "original_url": url,
+                            "options": options,
+                        }
                 details = {
                     "contents": [],
                     "title": "",

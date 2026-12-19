@@ -1,6 +1,7 @@
 from ast import literal_eval
-from asyncio import sleep
+from asyncio import Event, sleep, wait_for
 from base64 import b64encode
+from functools import partial
 from html import escape
 from os import path as ospath
 from re import match as re_match
@@ -8,6 +9,8 @@ from time import time
 
 from aiofiles import open as aiopen
 from aiofiles.os import path as aiopath
+from pyrogram.filters import regex, user
+from pyrogram.handlers import CallbackQueryHandler
 from bot.core.config_manager import Config
 
 from .. import DOWNLOAD_DIR, LOGGER, bot_loop, task_dict_lock, user_data
@@ -48,6 +51,7 @@ from ..helper.mirror_leech_utils.download_utils.direct_downloader import (
 )
 from ..helper.mirror_leech_utils.download_utils.direct_link_generator import (
     direct_link_generator,
+    resolve_direct_server,
 )
 from ..helper.mirror_leech_utils.download_utils.gd_download import add_gd_download
 from ..helper.mirror_leech_utils.download_utils.jd_download import add_jd_download
@@ -71,10 +75,85 @@ from ..helper.telegram_helper.bot_commands import BotCommands
 from ..helper.telegram_helper.message_utils import (
     auto_delete_message,
     delete_links,
+    delete_message,
     edit_message,
     get_tg_link_message,
     send_message,
 )
+
+
+@new_task
+async def _select_ddl_server(_, query, obj):
+    parts = query.data.split()
+    await query.answer()
+    action = parts[1] if len(parts) > 1 else "cancel"
+    if action == "cancel":
+        obj.cancelled = True
+        obj.selected = None
+    elif action == "auto":
+        obj.selected = None
+    else:
+        try:
+            obj.selected = int(action)
+        except ValueError:
+            obj.selected = None
+    obj.event.set()
+
+
+class _ServerSelection:
+    def __init__(self, listener):
+        self.listener = listener
+        self.event = Event()
+        self.selected = None
+        self.cancelled = False
+        self._timeout = 30
+
+    async def pick(self, server_data):
+        options = server_data.get("options") or []
+        prefix = f"ddlsel_{self.listener.mid}"
+        buttons = ButtonMaker()
+        lines = []
+        for idx, opt in enumerate(options):
+            num = idx + 1
+            label = opt.get("label", f"Server {num}")
+            lines.append(f"<b>{num}.</b> {escape(label)}")
+            buttons.data_button(f"{num}. {label}"[:40], f"{prefix} {idx}")
+        buttons.data_button("⚡ Auto (First Alive)", f"{prefix} auto", "footer")
+        buttons.data_button("Cancel", f"{prefix} cancel", "footer")
+
+        source = escape(str(server_data.get("source") or "Direct Link"))
+        title = escape(str(server_data.get("title") or "").strip())
+        text = f"🌐 <u><b>{source} Server Selection</b></u>\n"
+        if title:
+            text += f"\n📄 <b>File:</b> <code>{title[:160]}</code>"
+        text += (
+            f"\n⏱️ <b>Timeout:</b> {self._timeout}s "
+            "<i>(auto-picks first working server)</i>\n\n" + "\n".join(lines)
+        )
+
+        reply_msg = await send_message(
+            self.listener.message, text, buttons.build_menu(2)
+        )
+        handler = self.listener.client.add_handler(
+            CallbackQueryHandler(
+                partial(_select_ddl_server, obj=self),
+                filters=regex(f"^{prefix} ") & user(self.listener.user_id),
+            ),
+            group=-1,
+        )
+        try:
+            await wait_for(self.event.wait(), timeout=self._timeout)
+        except Exception:
+            await delete_message(reply_msg)
+            return None, False
+        finally:
+            self.listener.client.remove_handler(*handler)
+
+        if self.cancelled:
+            await edit_message(reply_msg, "Task has been cancelled.")
+            return None, True
+        await delete_message(reply_msg)
+        return self.selected, False
 
 
 class Mirror(TaskListener):
@@ -507,7 +586,22 @@ class Mirror(TaskListener):
                 or re_match(r"text/html|text/plain", content_type)
             ):
                 try:
-                    self.link = await sync_to_async(direct_link_generator, self.link)
+                    collect = bool(not self.is_rss and self.multi <= 1)
+                    self.link = await sync_to_async(
+                        direct_link_generator, self.link, collect
+                    )
+                    if isinstance(self.link, dict) and self.link.get("_server_select"):
+                        server_data = self.link
+                        sel_idx, cancelled = await _ServerSelection(self).pick(
+                            server_data
+                        )
+                        if cancelled:
+                            await self.remove_from_same_dir()
+                            await delete_links(self.message)
+                            return
+                        self.link = await sync_to_async(
+                            resolve_direct_server, server_data, sel_idx
+                        )
                     if isinstance(self.link, tuple):
                         self.link, headers = self.link
                     elif isinstance(self.link, str):
