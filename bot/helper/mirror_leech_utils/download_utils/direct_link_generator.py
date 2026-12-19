@@ -188,6 +188,8 @@ def direct_link_generator(link):
         return osdn(link)
     elif "sourceforge.net" in domain:
         return sourceforge(link)
+    elif "androidfilehost.com" in domain:
+        return androidfilehost(link)
     elif "github.com" in domain:
         return github(link)
     elif "transfer.it" in domain:
@@ -383,6 +385,57 @@ def get_captcha_token(session, params):
     res = session.post(f"{recaptcha_api}/reload", params=params)
     if token := findall(r'"rresp","(.*?)"', res.text):
         return token[0]
+
+
+def androidfilehost(url):
+    parsed = urlparse(url.strip())
+    if parsed.path.startswith("/dl/"):
+        return url.strip()
+    qs = parse_qs(parsed.query)
+    fid = (qs.get("fid") or [""])[0].strip()
+    if not fid:
+        if "flid" in qs:
+            raise DirectDownloadLinkException(
+                "ERROR: AndroidFileHost folder links (flid) are not supported"
+            )
+        raise DirectDownloadLinkException("ERROR: AndroidFileHost fid not found")
+    page_url = f"https://androidfilehost.com/?fid={fid}"
+    with CurlSession(impersonate="chrome") as session:
+        try:
+            session.get(page_url, allow_redirects=True, timeout=20)
+            resp = {}
+            for attempt in range(2):
+                m_resp = session.post(
+                    "https://androidfilehost.com/libs/otf/mirrors.otf.php",
+                    data={
+                        "submit": "submit",
+                        "action": "getdownloadmirrors",
+                        "fid": fid,
+                    },
+                    headers={
+                        "Referer": page_url,
+                        "Origin": "https://androidfilehost.com",
+                        "X-MOD-SBB-CTYPE": "xhr",
+                        "X-Requested-With": "XMLHttpRequest",
+                    },
+                    timeout=20,
+                )
+                if m_resp.text and m_resp.text.strip():
+                    resp = m_resp.json()
+                    break
+                if attempt == 0:
+                    sleep(1.5)
+        except Exception as e:
+            raise DirectDownloadLinkException(f"ERROR: {e.__class__.__name__}") from e
+        mirrors = [
+            m["url"]
+            for m in resp.get("MIRRORS", [])
+            if m.get("url", "").startswith("http")
+            and str(m.get("mirror_status", "1")) == "1"
+        ]
+        if durl := _first_alive(session, mirrors):
+            return durl
+    raise DirectDownloadLinkException("ERROR: File Not Found or No Mirrors Available")
 
 
 def sourceforge(url):
