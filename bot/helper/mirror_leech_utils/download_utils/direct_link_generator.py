@@ -1225,6 +1225,18 @@ def fichier(link):
     else:
         pswd = None
         url = link
+    parsed = urlparse(url.strip())
+    if file_id := next(
+        (part for part in parsed.query.split("&") if part and "=" not in part),
+        "",
+    ):
+        url = f"{parsed.scheme}://{parsed.netloc}/?{file_id}"
+    parsed = urlparse(url.strip())
+    if file_id := next(
+        (part for part in parsed.query.split("&") if part and "=" not in part),
+        "",
+    ):
+        url = f"{parsed.scheme}://{parsed.netloc}/?{file_id}"
     cget = create_scraper().request
     try:
         if pswd is None:
