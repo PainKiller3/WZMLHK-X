@@ -164,7 +164,7 @@ def direct_link_generator(link):
         return yandex_disk(link)
     elif any(x in domain for x in ("buzzheavier.com", "bzzhr.co", "bzzhr.to")):
         return buzzheavier(link)
-    elif "gdflix" in domain:
+    elif any(x in domain for x in ("gdflix", "gdlink.dev")):
         return gdflix(link)
     elif "hubdrive" in domain:
         return hubdrive(link)
@@ -531,11 +531,38 @@ def hubdrive(url):
 
 
 def gdflix(url):
+    def _alive(session, durl):
+        if not durl or not durl.startswith("http"):
+            return ""
+        durl = durl.replace(" ", "%20")
+        try:
+            r = session.head(durl, allow_redirects=True, timeout=15)
+            if r.status_code in (403, 405):
+                r = session.get(
+                    durl,
+                    headers={"Range": "bytes=0-0"},
+                    allow_redirects=True,
+                    stream=True,
+                    timeout=15,
+                )
+                r.close()
+            ct = r.headers.get("content-type", "").lower()
+            if (
+                r.status_code < 400
+                and "text/html" not in ct
+                and "application/json" not in ct
+                and "text/plain" not in ct
+            ):
+                return durl
+        except Exception:
+            pass
+        return ""
+
     with CurlSession(impersonate="chrome") as session:
-        res = session.get(url)
+        res = session.get(url, allow_redirects=True, timeout=20)
         tree = HTML(res.text)
+        host = f"{urlparse(res.url).scheme}://{urlparse(res.url).netloc}"
         if "/pack/" in url:
-            host = f"https://{urlparse(res.url).netloc}"
             details = {
                 "contents": [],
                 "title": (tree.xpath("//title/text()") or [""])[0]
@@ -556,14 +583,77 @@ def gdflix(url):
             if not details["contents"]:
                 raise DirectDownloadLinkException("ERROR: No files found in pack")
             return details
-        if not (instant := tree.xpath("//a[contains(@href, 'instant')]/@href")):
-            raise DirectDownloadLinkException("ERROR: Instant DL link not found")
-        res = session.get(instant[0], allow_redirects=False)
-        if not (loc := res.headers.get("location", "").strip()):
-            raise DirectDownloadLinkException("ERROR: File Not Found or Expired")
-        if durl := parse_qs(urlparse(loc).query).get("url"):
-            return durl[0]
-        return loc
+        if instant := tree.xpath(
+            "//a[contains(@href, 'instant') or contains(@href, 'instadl') or contains(., 'Instant DL')]/@href"
+        ):
+            try:
+                ir = session.get(instant[0], allow_redirects=False, timeout=15)
+                if loc := ir.headers.get("location", "").strip():
+                    durl = (parse_qs(urlparse(loc).query).get("url") or [loc])[0]
+                    if valid := _alive(session, durl):
+                        return valid
+            except Exception:
+                pass
+        for cloud in tree.xpath("//a[contains(@href, '/cloud/')]/@href"):
+            try:
+                cu = cloud if cloud.startswith("http") else f"{host}{cloud}"
+                cr = session.get(cu, allow_redirects=True, timeout=20)
+                for btn in HTML(cr.text).xpath(
+                    "//a[contains(., 'Cloud Resume Download') or contains(@class, 'btn')]/@href"
+                ):
+                    if valid := _alive(session, btn):
+                        return valid
+            except Exception:
+                continue
+        for r2 in tree.xpath("//a[contains(@href, '.r2.dev')]/@href"):
+            if valid := _alive(session, r2):
+                title = (
+                    (tree.xpath("//title/text()") or [""])[0].split("|", 1)[-1].strip()
+                )
+                if (
+                    title
+                    and "." in title
+                    and not urlparse(valid)
+                    .path.rsplit("/", 1)[-1]
+                    .endswith(title.rsplit(".", 1)[-1])
+                ):
+                    size = 0
+                    try:
+                        hr = session.head(valid, allow_redirects=True, timeout=15)
+                        if cl := hr.headers.get("content-length"):
+                            size = int(cl)
+                    except Exception:
+                        pass
+                    return {
+                        "contents": [{"path": "", "filename": title, "url": valid}],
+                        "title": title,
+                        "total_size": size,
+                    }
+                return valid
+        for pd in tree.xpath("//a[contains(@href, 'pixeldrain.')]/@href"):
+            try:
+                if valid := _alive(session, pixeldrain(pd)):
+                    return valid
+            except Exception:
+                continue
+        for gf in tree.xpath("//a[contains(@href, 'gofile.io')]/@href"):
+            try:
+                return gofile(gf)
+            except Exception:
+                continue
+        for mirror in tree.xpath("//a[contains(@href, 'goflix.')]/@href"):
+            try:
+                mr = session.get(mirror, allow_redirects=True, timeout=20)
+                for gf in HTML(mr.text).xpath(
+                    "//a[contains(@href, 'gofile.io')]/@href"
+                ):
+                    try:
+                        return gofile(gf)
+                    except Exception:
+                        continue
+            except Exception:
+                continue
+        raise DirectDownloadLinkException("ERROR: File Not Found or Expired")
 
 
 def buzzheavier(url):
