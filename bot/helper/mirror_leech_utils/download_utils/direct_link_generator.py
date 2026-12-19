@@ -452,28 +452,126 @@ def _hubcloud_links(session, url):
         return []
 
 
-def _first_alive(session, links):
-    fallback = ""
+def _hubcloud_tbox(session, zd_url):
+    try:
+        rz = session.get(zd_url, allow_redirects=True, timeout=20)
+        if not (m := search(r"T\s*=\s*[\"']([^\"']+)[\"']", rz.text)):
+            return ""
+        base = rz.url.split("/drive/zd/", 1)[0]
+        api = session.get(
+            f"{base}/drive/zd/api.php",
+            params={"t": m.group(1)},
+            timeout=20,
+        ).json()
+        if api.get("state") != "ready":
+            return ""
+        links = api.get("links") or ([api["link"]] if api.get("link") else [])
+        if len(links) == 1:
+            return links[0]
+    except Exception:
+        pass
+    return ""
+
+
+def _first_alive(session, links, with_kind=False):
+    tbox_links = []
     for durl in links:
         try:
+            if any(x in durl for x in ("/tg/go", "telegram.me/", "t.me/")):
+                continue
+            if "/drive/zd/" in durl:
+                tbox_links.append(durl)
+                continue
             if "bzzhr.co" in durl:
-                return buzzheavier(durl)
-            res = session.head(durl, timeout=20)
+                out = buzzheavier(durl)
+                return (out, False) if with_kind else out
+            if any(x in durl for x in ("fuckingfast.co", "fuckingfast.net")):
+                durl = fuckingfast_dl(durl)
+            if "pixeldrain" in durl and "/u/" in durl:
+                durl = pixeldrain(durl)
+            res = session.head(durl, allow_redirects=True, timeout=20)
             if inner := parse_qs(urlparse(res.url).query).get("link"):
                 durl = inner[0]
-                res = session.head(durl, timeout=20)
-            if res.status_code < 400 and "text/html" not in res.headers.get(
-                "content-type", ""
-            ):
-                return durl
-            fallback = fallback or durl
+                res = session.head(durl, allow_redirects=True, timeout=20)
+            if res.status_code in (403, 405):
+                res = session.get(
+                    durl,
+                    headers={"Range": "bytes=0-0"},
+                    allow_redirects=True,
+                    stream=True,
+                    timeout=20,
+                )
+                res.close()
+            ct = res.headers.get("content-type", "").lower()
+            if res.status_code < 400 and "text/html" not in ct:
+                return (durl, False) if with_kind else durl
         except Exception:
             continue
-    return fallback
+    for zd_url in tbox_links:
+        if durl := _hubcloud_tbox(session, zd_url):
+            return (durl, True) if with_kind else durl
+    return ("", False) if with_kind else ""
 
 
 def hubcloud(url):
     with CurlSession(impersonate="chrome") as session:
+        if "/packs/" in url:
+            res = session.get(url, allow_redirects=True, timeout=20)
+            match_data = search(
+                r"const\s+packData\s*=\s*JSON\.parse\(`([^`]+)`\);", res.text
+            )
+            if not match_data:
+                raise DirectDownloadLinkException(
+                    "ERROR: Could not parse HubCloud pack data"
+                )
+            try:
+                data = loads(match_data.group(1))
+            except Exception as e:
+                raise DirectDownloadLinkException(
+                    f"ERROR: Invalid HubCloud pack JSON: {e}"
+                ) from e
+            files = data.get("files", [])
+            if not files:
+                raise DirectDownloadLinkException(
+                    "ERROR: No files found in HubCloud pack"
+                )
+            parsed = urlparse(res.url)
+            host = f"{parsed.scheme}://{parsed.netloc}"
+            pack_info = data.get("pack", {})
+            details = {
+                "contents": [],
+                "title": pack_info.get("pack_name")
+                or pack_info.get("slug")
+                or "HubCloud Pack",
+                "total_size": 0,
+            }
+            for item in files:
+                share_id = item.get("share_id")
+                if not share_id:
+                    continue
+                durl, is_tbox = _first_alive(
+                    session,
+                    _hubcloud_links(session, f"{host}/drive/{share_id}"),
+                    with_kind=True,
+                )
+                if not durl:
+                    continue
+                fname = item.get("file_name", "Untitled").strip()
+                if is_tbox and not fname.lower().endswith(".zip"):
+                    fname += ".zip"
+                details["contents"].append(
+                    {
+                        "path": "",
+                        "filename": fname,
+                        "url": durl,
+                    }
+                )
+                details["total_size"] += int(item.get("file_size") or 0)
+            if not details["contents"]:
+                raise DirectDownloadLinkException(
+                    "ERROR: No files could be resolved in pack"
+                )
+            return details
         if durl := _first_alive(session, _hubcloud_links(session, url)):
             return durl
     raise DirectDownloadLinkException("ERROR: File Not Found or Expired")
@@ -500,11 +598,15 @@ def hubdrive(url):
                 item = row.xpath(".//a[contains(@class, 'pack-clean-link')]/@href")
                 if not name or not item:
                     continue
+                try:
+                    resolved = hubdrive(f"{host}{item[0]}")
+                except DirectDownloadLinkException:
+                    continue
                 details["contents"].append(
                     {
                         "path": "",
                         "filename": name[0].strip(),
-                        "url": hubdrive(f"{host}{item[0]}"),
+                        "url": resolved,
                     }
                 )
                 details["total_size"] += speed_string_to_bytes(
@@ -572,11 +674,27 @@ def gdflix(url):
             }
             for link in tree.xpath("//a[starts-with(@href, '/file/')]"):
                 name, _, size = " ".join(link.itertext()).strip().rpartition("[")
+                try:
+                    resolved = gdflix(f"{host}{link.attrib['href']}")
+                except DirectDownloadLinkException:
+                    continue
+                if isinstance(resolved, dict):
+                    if not resolved.get("contents"):
+                        continue
+                    item_url = resolved["contents"][0]["url"]
+                    if not details.get("header") and resolved.get("header"):
+                        details["header"] = resolved["header"]
+                elif isinstance(resolved, tuple):
+                    item_url, hdr = resolved
+                    if not details.get("header") and hdr:
+                        details["header"] = hdr
+                else:
+                    item_url = resolved
                 details["contents"].append(
                     {
                         "path": "",
                         "filename": name.strip(),
-                        "url": gdflix(f"{host}{link.attrib['href']}"),
+                        "url": item_url,
                     }
                 )
                 details["total_size"] += speed_string_to_bytes(size.strip("] "))
