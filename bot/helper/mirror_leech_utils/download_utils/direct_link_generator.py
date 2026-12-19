@@ -12,7 +12,7 @@ from time import sleep, time
 from urllib.parse import parse_qs, quote, urlparse
 from niquests.packages.urllib3.util.retry import Retry
 from uuid import uuid4
-from base64 import b64decode, b64encode
+from base64 import b64decode, b64encode, urlsafe_b64encode
 from curl_cffi import Session as CurlSession
 
 from ....core.config_manager import Config
@@ -1099,6 +1099,32 @@ def hxfile(url):
 def onedrive(link):
     """Onedrive direct link generator
     By https://github.com/junedkh"""
+    encoded = "u!" + urlsafe_b64encode(link.strip().encode()).decode().rstrip("=")
+    with CurlSession(impersonate="chrome") as curl:
+        try:
+            br = curl.post(
+                "https://api-badgerp.svc.ms/v1.0/token",
+                json={"appId": "5cbed6ac-a083-4e14-b191-b4ba07653de2"},
+                headers={"AppId": "1141147648"},
+                timeout=15,
+            )
+            if br.status_code == 200 and (token := br.json().get("token")):
+                hdr = {"Authorization": f"Badger {token}", "Prefer": "autoredeem"}
+                for api_base in (
+                    "https://my.microsoftpersonalcontent.com/_api/v2.0",
+                    "https://api.onedrive.com/v1.0",
+                ):
+                    gr = curl.get(
+                        f"{api_base}/shares/{encoded}/driveitem",
+                        headers=hdr,
+                        timeout=15,
+                    )
+                    if gr.status_code == 200 and (
+                        dl := gr.json().get("@content.downloadUrl")
+                    ):
+                        return dl
+        except Exception:
+            pass
     with create_scraper() as session:
         try:
             link = session.get(link).url
@@ -1108,7 +1134,7 @@ def onedrive(link):
             raise DirectDownloadLinkException(f"ERROR: {e.__class__.__name__}") from e
         if not link_data:
             raise DirectDownloadLinkException("ERROR: Unable to find link_data")
-        folder_id = link_data.get("resid")
+        folder_id = link_data.get("resid") or link_data.get("resId")
         if not folder_id:
             raise DirectDownloadLinkException("ERROR: folder id not found")
         folder_id = folder_id[0]
