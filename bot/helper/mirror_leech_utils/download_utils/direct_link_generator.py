@@ -176,7 +176,7 @@ def direct_link_generator(link):
         return lulacloud(link)
     elif "uploadhaven" in domain:
         return uploadhaven(link)
-    elif "fuckingfast.co" in domain:
+    elif any(x in domain for x in ("fuckingfast.co", "fuckingfast.net")):
         return fuckingfast_dl(link)
     elif "mediafile.cc" in domain:
         return mediafile(link)
@@ -626,23 +626,56 @@ def buzzheavier(url):
 
 def fuckingfast_dl(url):
     """
-    Generate a direct download link for fuckingfast.co URLs.
-    @param url: URL from fuckingfast.co
+    Generate a direct download link for fuckingfast.co / fuckingfast.net URLs.
+    @param url: URL from fuckingfast.co or fuckingfast.net
     @return: Direct download link
     """
-    url = url.strip()
+    page_url = url.strip().split("#", 1)[0]
+    parsed = urlparse(page_url)
+    origin = f"{parsed.scheme}://{parsed.netloc}"
 
     try:
-        response = get(url)
-        content = response.text
-        pattern = r'window\.open\((["\'])(https://fuckingfast\.co/dl/[^"\']+)\1'
-        if match := search(pattern, content):
-            return match.group(2)
-        else:
+        with CurlSession(impersonate="chrome") as session:
+            response = session.get(page_url, timeout=20)
+            content = response.text
+            tree = HTML(content)
+            headers = {
+                "HX-Request": "true",
+                "Referer": page_url,
+                "Origin": origin,
+            }
+            if hx_post := tree.xpath("//a[@hx-post]/@hx-post"):
+                ep = (
+                    hx_post[0]
+                    if hx_post[0].startswith("http")
+                    else f"{origin}{hx_post[0]}"
+                )
+                res = session.post(
+                    ep, headers=headers, allow_redirects=False, timeout=20
+                )
+                if durl := res.headers.get("hx-redirect", "").strip():
+                    return durl
+            if hx_get := tree.xpath("//a[contains(@hx-get, '/download')]/@hx-get"):
+                ep = (
+                    hx_get[0]
+                    if hx_get[0].startswith("http")
+                    else f"{origin}{hx_get[0]}"
+                )
+                res = session.get(
+                    ep, headers=headers, allow_redirects=False, timeout=20
+                )
+                if durl := res.headers.get("hx-redirect", "").strip():
+                    return durl
+            pattern = (
+                r'window\.open\((["\'])(https://fuckingfast\.(?:co|net)/dl/[^"\']+)\1'
+            )
+            if m := search(pattern, content):
+                return m.group(2)
             raise DirectDownloadLinkException(
                 "ERROR: Could not find download link in page"
             )
-
+    except DirectDownloadLinkException:
+        raise
     except Exception as e:
         raise DirectDownloadLinkException(f"ERROR: {str(e)}") from e
 
