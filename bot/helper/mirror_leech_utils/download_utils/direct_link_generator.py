@@ -194,7 +194,18 @@ def direct_link_generator(link):
         return hxfile(link)
     elif "1drv.ms" in domain:
         return onedrive(link)
-    elif any(x in domain for x in ["pixeldrain.com", "pixeldra.in"]):
+    elif any(
+        x in domain
+        for x in [
+            "pixeldrain.com",
+            "pixeldrain.net",
+            "pixeldra.in",
+            "pixeldrain.nl",
+            "pixeldrain.biz",
+            "pixeldrain.tech",
+            "pixeldrain.dev",
+        ]
+    ):
         return pixeldrain(link)
     elif "racaty" in domain:
         return racaty(link)
@@ -1000,10 +1011,22 @@ def onedrive(link):
 
 def pixeldrain(url):
     try:
-        url = url.rstrip("/")
-        code = url.split("/")[-1].split("?", 1)[0]
-        response = get("https://cdn.pixeldrain.eu.cc/", allow_redirects=True)
-        return response.url + code
+        parsed = urlparse(url.strip())
+        host = (parsed.hostname or "pixeldrain.com").removeprefix("www.")
+        code = parsed.path.rstrip("/").rsplit("/", 1)[-1]
+        if not code:
+            raise DirectDownloadLinkException("ERROR: Direct link not found")
+        try:
+            response = get(
+                "https://cdn.pixeldrain.eu.cc/", allow_redirects=True, timeout=5
+            )
+            if response.status_code < 400 and response.url:
+                return f"{response.url.rstrip('/')}/{code}"
+        except Exception:
+            pass
+        return f"https://{host}/api/file/{code}?download"
+    except DirectDownloadLinkException:
+        raise
     except Exception as e:
         raise DirectDownloadLinkException("ERROR: Direct link not found") from e
 
