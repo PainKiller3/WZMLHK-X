@@ -1,3 +1,6 @@
+from base64 import b64decode
+from codecs import decode as codecs_decode
+from json import loads
 from re import search
 from urllib.parse import urlparse
 
@@ -6,6 +9,11 @@ from curl_cffi import requests as cffi_requests
 from ...ext_utils.exceptions import DirectDownloadLinkException
 
 _OUO_DOMAINS = ("ouo.io", "ouo.press")
+_GREENMOTORS_DOMAINS = (
+    "greenmotors.club",
+    "greenmotors.cc",
+    "greenmountmotors.com",
+)
 
 _CSRF_PATTERN = (
     r'<input[^>]*\bname="_token"[^>]*\bvalue="([^"]*)"'
@@ -14,14 +22,64 @@ _CSRF_PATTERN = (
 
 
 def is_url_shortener(domain):
-    return any(d in domain for d in _OUO_DOMAINS) if domain else False
+    return (
+        any(d in domain for d in (*_OUO_DOMAINS, *_GREENMOTORS_DOMAINS))
+        if domain
+        else False
+    )
 
 
 def bypass_shortener(link):
     domain = urlparse(link).hostname or ""
     if any(d in domain for d in _OUO_DOMAINS):
         return _ouo(link)
+    if any(d in domain for d in _GREENMOTORS_DOMAINS):
+        return _greenmotors(link)
     raise DirectDownloadLinkException(f"ERROR: No bypasser for {domain}")
+
+
+def _b64d(value):
+    return b64decode(value + "=" * (-len(value) % 4)).decode("utf-8")
+
+
+def _greenmotors(link):
+    """Resolve greenmotors.club / greenmotors.cc redirect links.
+
+    The landing page stores a double-base64 + ROT13 + base64 JSON payload in
+    `s('o', '<payload>', ...)` whose `o` field is the base64-encoded target URL.
+    """
+    try:
+        with cffi_requests.Session(impersonate="chrome136", timeout=30) as s:
+            r = s.get(link, allow_redirects=True)
+            if r.status_code >= 400:
+                raise DirectDownloadLinkException(
+                    f"ERROR: greenmotors returned HTTP {r.status_code}"
+                )
+            m = search(r"s\(\s*['\"]o['\"]\s*,\s*['\"]([^'\"]+)['\"]", r.text)
+            if not m:
+                raise DirectDownloadLinkException(
+                    "ERROR: greenmotors payload not found"
+                )
+            step1 = _b64d(m.group(1))
+            step2 = _b64d(step1)
+            payload = loads(_b64d(codecs_decode(step2, "rot_13")))
+            encoded_target = payload.get("o", "")
+            if not encoded_target:
+                raise DirectDownloadLinkException(
+                    "ERROR: greenmotors target URL missing"
+                )
+            target = _b64d(encoded_target)
+            if not target.startswith(("http://", "https://")):
+                raise DirectDownloadLinkException(
+                    "ERROR: greenmotors decoded invalid URL"
+                )
+            return target
+    except DirectDownloadLinkException:
+        raise
+    except Exception as e:
+        raise DirectDownloadLinkException(
+            f"ERROR: greenmotors bypass failed: {e}"
+        ) from e
 
 
 def _extract_csrf(html):
