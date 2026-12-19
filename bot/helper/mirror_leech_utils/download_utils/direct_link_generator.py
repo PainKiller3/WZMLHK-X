@@ -166,6 +166,8 @@ def direct_link_generator(link):
         return buzzheavier(link)
     elif any(x in domain for x in ("gdflix", "gdlink.dev")):
         return gdflix(link)
+    elif any(x in domain for x in ("drivenext", "apexes.workers.dev")):
+        return drivenext(link)
     elif "hubdrive" in domain:
         return hubdrive(link)
     elif "hubcloud" in domain:
@@ -489,6 +491,8 @@ def _first_alive(session, links, with_kind=False):
                 durl = fuckingfast_dl(durl)
             if "pixeldrain" in durl and "/u/" in durl:
                 durl = pixeldrain(durl)
+            if "transfer.it" in durl:
+                durl = transfer_it(durl)
             res = session.head(durl, allow_redirects=True, timeout=20)
             if inner := parse_qs(urlparse(res.url).query).get("link"):
                 durl = inner[0]
@@ -772,6 +776,85 @@ def gdflix(url):
             except Exception:
                 continue
         raise DirectDownloadLinkException("ERROR: File Not Found or Expired")
+
+
+def _drivenext_file(session, url):
+    res = session.get(url, allow_redirects=True, timeout=20)
+    parsed = urlparse(res.url)
+    base = f"{parsed.scheme}://{parsed.netloc}"
+    token = parsed.path.rstrip("/").rsplit("/", 1)[-1]
+    if not token:
+        return ""
+    gp = session.post(
+        f"{base}/dl/generate_link.php",
+        params={"token": token},
+        headers={"Referer": res.url, "Origin": base},
+        timeout=20,
+    ).json()
+    if not gp.get("success") or not gp.get("url"):
+        return ""
+    p2_url = gp["url"] if gp["url"].startswith("http") else f"{base}{gp['url']}"
+    r2 = session.get(
+        p2_url, headers={"Referer": res.url}, allow_redirects=True, timeout=20
+    )
+    tree = HTML(r2.text)
+    candidates = []
+    for sel in (
+        "//a[contains(@class, 'r2') and @href]/@href",
+        "//a[contains(@class, 'pixeldrain') and @href]/@href",
+        "//a[contains(@class, 'transferit') and @href]/@href",
+        "//a[contains(@class, 'zipdisk') and @href]/@href",
+        "//a[contains(@class, 'dl-provider-btn') and not(contains(@class, 'player')) and @href]/@href",
+    ):
+        for href in tree.xpath(sel):
+            href = href.strip()
+            if href.startswith("http") and href not in candidates:
+                candidates.append(href)
+    return _first_alive(session, candidates)
+
+
+def drivenext(url):
+    with CurlSession(impersonate="chrome") as session:
+        if "/pack/" in url:
+            res = session.get(url, allow_redirects=True, timeout=20)
+            parsed = urlparse(res.url)
+            base = f"{parsed.scheme}://{parsed.netloc}"
+            tree = HTML(res.text)
+            title = (
+                tree.xpath("//h1[contains(@class, 'pack-title')]/text()")
+                or tree.xpath("//title/text()")
+                or ["DriveNext Pack"]
+            )[0].strip()
+            details = {"contents": [], "title": title, "total_size": 0}
+            for row in tree.xpath("//div[contains(@class, 'pack-file-row')]"):
+                name = row.xpath(".//div[contains(@class, 'pack-file-name')]/text()")
+                size = row.xpath(".//div[contains(@class, 'pack-file-size')]/text()")
+                href = row.xpath(".//a[@href]/@href")
+                if not name or not href:
+                    continue
+                item_url = href[0] if href[0].startswith("http") else f"{base}{href[0]}"
+                try:
+                    durl = _drivenext_file(session, item_url)
+                except Exception:
+                    continue
+                if not durl:
+                    continue
+                details["contents"].append(
+                    {
+                        "path": "",
+                        "filename": name[0].strip(),
+                        "url": durl,
+                    }
+                )
+                details["total_size"] += speed_string_to_bytes(
+                    size[0].strip() if size else "0b"
+                )
+            if not details["contents"]:
+                raise DirectDownloadLinkException("ERROR: No files found in pack")
+            return details
+        if durl := _drivenext_file(session, url):
+            return durl
+    raise DirectDownloadLinkException("ERROR: File Not Found or Expired")
 
 
 def buzzheavier(url):
