@@ -9,7 +9,7 @@ from re import findall, match, search, sub
 from niquests import Session, post, get
 from niquests.adapters import HTTPAdapter
 from time import sleep, time
-from urllib.parse import parse_qs, quote, urlparse
+from urllib.parse import parse_qs, quote, urlencode, urlparse
 from niquests.packages.urllib3.util.retry import Retry
 from uuid import uuid4
 from base64 import b64decode, b64encode, urlsafe_b64encode
@@ -1910,13 +1910,94 @@ def terabox(url):
             return details["contents"][0]["url"], details["header"]
         return details
 
-    cookies = __load_cookies()
-    if not cookies:
-        raise DirectDownloadLinkException(
-            "ERROR: Terabox needs login cookies. Export your terabox.com "
-            "cookies (netscape format, must contain ndus) into terabox.txt"
+    def __pixeldrop():
+        clean_url = url.split("::", 1)[0].split("#", 1)[0].strip()
+        parsed = urlparse(clean_url)
+        host = (parsed.hostname or "").lower().removeprefix("www.")
+        if host not in ("terabox.com", "1024terabox.com", "1024tera.com"):
+            host = "www.terabox.com"
+        else:
+            host = (parsed.hostname or "").lower()
+        qs = parse_qs(parsed.query)
+        query = urlencode({"surl": qs["surl"][0]}) if qs.get("surl") else ""
+        clean_url = f"https://{host}{parsed.path or '/'}" + (
+            f"?{query}" if query else ""
         )
-    return __crawl_with_cookies(cookies)
+        api_url = "https://pixeldrop.hlinks.sbs/api"
+        with CurlSession(impersonate="chrome") as session:
+            try:
+                resp = session.post(
+                    api_url,
+                    json={"url": clean_url},
+                    timeout=30,
+                )
+                data = resp.json()
+            except Exception as e:
+                raise DirectDownloadLinkException(
+                    f"ERROR: PixelDrop request failed: {e.__class__.__name__}"
+                ) from e
+            if resp.status_code >= 400 or data.get("error"):
+                raise DirectDownloadLinkException(
+                    f"ERROR: {data.get('error') or f'PixelDrop HTTP {resp.status_code}'}"
+                )
+            if direct := data.get("direct"):
+                name = data.get("name") or "terabox_file"
+                size = int(data.get("bytes") or 0)
+                return {
+                    "contents": [{"path": "", "filename": name, "url": direct}],
+                    "title": name,
+                    "total_size": size,
+                    "header": "Accept-Encoding: identity",
+                }
+            if items := data.get("items"):
+                details = {
+                    "contents": [],
+                    "title": "",
+                    "total_size": 0,
+                    "header": "Accept-Encoding: identity",
+                }
+                last_msg = ""
+                for item in items:
+                    ref = item.get("ref")
+                    if not ref:
+                        continue
+                    try:
+                        ir = session.post(
+                            api_url,
+                            json={"url": clean_url, "ref": ref},
+                            timeout=30,
+                        ).json()
+                    except Exception:
+                        continue
+                    if durl := ir.get("direct"):
+                        fname = ir.get("name") or item.get("name") or "terabox_file"
+                        fsize = int(ir.get("bytes") or item.get("bytes") or 0)
+                        details["contents"].append(
+                            {"path": "", "filename": fname, "url": durl}
+                        )
+                        details["total_size"] += fsize
+                    elif msg := ir.get("message") or ir.get("error"):
+                        last_msg = msg
+                if details["contents"]:
+                    details["title"] = details["contents"][0]["filename"]
+                    return details
+                raise DirectDownloadLinkException(
+                    f"ERROR: {last_msg or 'TeraBox folder downloads unavailable via PixelDrop'}"
+                )
+            raise DirectDownloadLinkException(
+                f"ERROR: {data.get('message') or 'TeraBox download unavailable via PixelDrop'}"
+            )
+
+    cookies = __load_cookies()
+    if cookies:
+        try:
+            return __crawl_with_cookies(cookies)
+        except DirectDownloadLinkException as cookie_err:
+            try:
+                return __pixeldrop()
+            except DirectDownloadLinkException:
+                raise cookie_err
+    return __pixeldrop()
 
 
 def filepress(url):
