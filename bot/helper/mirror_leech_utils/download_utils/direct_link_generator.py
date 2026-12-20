@@ -155,6 +155,14 @@ def direct_link_generator(link, collect_servers=False):
         except DirectDownloadLinkException as e:
             if str(e).startswith("ERROR: No Direct link function found"):
                 return resolved
+            if collect_servers and resolved.startswith(("http://", "https://")):
+                return {
+                    "_link_only": True,
+                    "source": "Bypassed Link",
+                    "title": "",
+                    "note": str(e),
+                    "links": [("Open Resolved Link", resolved)],
+                }
             raise
     elif Config.DEBRID_LINK_API and any(
         x in domain for x in debrid_link_supported_sites
@@ -346,7 +354,9 @@ def direct_link_generator(link, collect_servers=False):
     ):
         return linkBox(link)
     elif is_share_link(link):
-        return filepress(link) if "filepress" in domain else sharer_scraper(link)
+        if "filepress" in domain or "filebee" in domain:
+            return filepress(link, collect_servers=collect_servers)
+        return sharer_scraper(link)
     elif any(
         x in domain
         for x in [
@@ -645,6 +655,19 @@ def _mirror_label(url):
     return host[:32]
 
 
+def _extract_extra_links(items):
+    extras = []
+    seen = set()
+    for entry in items:
+        durl = entry[0] if isinstance(entry, tuple) else entry
+        if not durl or durl in seen:
+            continue
+        if any(x in durl for x in ("/tg/go", "telegram.me/", "t.me/", "filesgram.")):
+            seen.add(durl)
+            extras.append(("Telegram File", durl))
+    return extras
+
+
 def _build_mirror_options(links):
     options = []
     seen = set()
@@ -749,7 +772,8 @@ def hubcloud(url, collect_servers=False):
         if collect_servers:
             items, page_title = _hubcloud_server_options(session, url)
             options = _build_mirror_options(items)
-            if len(options) > 1:
+            extra_links = _extract_extra_links(items)
+            if len(options) > 1 or (options and extra_links):
                 return {
                     "_server_select": True,
                     "source": "HubCloud",
@@ -757,6 +781,7 @@ def hubcloud(url, collect_servers=False):
                     or urlparse(url).path.rstrip("/").rsplit("/", 1)[-1],
                     "original_url": url,
                     "options": options,
+                    "extra_links": extra_links,
                 }
             if durl := _first_alive(session, [href for href, _ in items]):
                 return durl
@@ -820,7 +845,8 @@ def hubdrive(url, collect_servers=False):
             links += [href for href, _ in hc_items]
         if collect_servers:
             options = _build_mirror_options(labeled)
-            if len(options) > 1:
+            extra_links = _extract_extra_links(labeled)
+            if len(options) > 1 or (options and extra_links):
                 title = (tree.xpath("//title/text()") or [""])[0].split("|")[
                     -1
                 ].strip() or file_id
@@ -830,6 +856,7 @@ def hubdrive(url, collect_servers=False):
                     "title": title,
                     "original_url": url,
                     "options": options,
+                    "extra_links": extra_links,
                 }
         if durl := _first_alive(session, links):
             return durl
@@ -943,12 +970,19 @@ def gdflix(url, collect_servers=False):
                         opt["title"] = title
                     options.append(opt)
             if len(options) > 1:
+                extra_links = []
+                for tg in tree.xpath(
+                    "//a[contains(@href, 'filesgram.') or (contains(@href, 't.me/') and contains(., 'Telegram File'))]/@href"
+                ):
+                    if tg.startswith("http") and all(tg != u for _, u in extra_links):
+                        extra_links.append(("Telegram File", tg))
                 return {
                     "_server_select": True,
                     "source": "GDFlix",
                     "title": title or urlparse(url).path.rstrip("/").rsplit("/", 1)[-1],
                     "original_url": url,
                     "options": options,
+                    "extra_links": extra_links,
                 }
         if instant := tree.xpath(
             "//a[contains(@href, 'instant') or contains(@href, 'instadl') or contains(., 'Instant DL')]/@href"
@@ -2321,6 +2355,15 @@ def terabox(url, collect_servers=False):
                 raise DirectDownloadLinkException(
                     f"ERROR: {last_msg or 'TeraBox folder downloads unavailable via PixelDrop'}"
                 )
+            if collect_servers and data.get("preview"):
+                return {
+                    "_link_only": True,
+                    "source": "TeraBox (PixelDrop)",
+                    "title": data.get("name") or "",
+                    "note": data.get("message")
+                    or "Direct download unavailable without verification.",
+                    "links": [("Preview Page", data["preview"])],
+                }
             raise DirectDownloadLinkException(
                 f"ERROR: {data.get('message') or 'TeraBox download unavailable via PixelDrop'}"
             )
@@ -2337,36 +2380,58 @@ def terabox(url, collect_servers=False):
     return __pixeldrop()
 
 
-def filepress(url):
-    try:
-        url = get(f"https://filebee.xyz/file/{url.split('/')[-1]}").url
-        raw = urlparse(url)
-        json_data = {
-            "id": raw.path.split("/")[-1],
-            "method": "publicDownlaod",
-        }
-        api = f"{raw.scheme}://{raw.hostname}/api/file/downlaod/"
-        res2 = post(
-            api,
-            headers={"Referer": f"{raw.scheme}://{raw.hostname}"},
-            json=json_data,
-        ).json()
-        json_data2 = {
-            "id": res2["data"],
-            "method": "publicDownlaod",
-        }
-        api2 = f"{raw.scheme}://{raw.hostname}/api/file/downlaod2/"
-        res = post(
-            api2,
-            headers={"Referer": f"{raw.scheme}://{raw.hostname}"},
-            json=json_data2,
-        ).json()
-    except Exception as e:
-        raise DirectDownloadLinkException(f"ERROR: {e.__class__.__name__}") from e
+def filepress(url, collect_servers=False):
+    fid = urlparse(url.strip()).path.rstrip("/").rsplit("/", 1)[-1]
+    if not fid:
+        raise DirectDownloadLinkException("ERROR: FilePress file ID not found")
+    with CurlSession(impersonate="chrome") as session:
+        try:
+            landed = session.get(
+                f"https://filebee.xyz/file/{fid}", allow_redirects=True, timeout=20
+            ).url
+            raw = urlparse(landed)
+            base = f"{raw.scheme}://{raw.hostname}"
+            fid = raw.path.rstrip("/").rsplit("/", 1)[-1] or fid
+            headers = {"Referer": f"{base}/file/{fid}", "Origin": base}
+            title = fid
+            size_txt = ""
+            try:
+                info = session.get(
+                    f"{base}/api/file/get/{fid}", headers=headers, timeout=15
+                ).json()
+                meta = info.get("data") or {}
+                if meta.get("name"):
+                    title = str(meta["name"]).strip()
+                if meta.get("size"):
+                    size_txt = get_readable_file_size(int(meta["size"]))
+            except Exception:
+                pass
+            tg_res = session.post(
+                f"{base}/api/file/downlaod/",
+                headers=headers,
+                json={
+                    "id": fid,
+                    "method": "telegramDownload",
+                    "captchaValue": None,
+                },
+                timeout=20,
+            ).json()
+            tg_link = tg_res.get("data") if tg_res.get("status") else ""
+        except Exception as e:
+            raise DirectDownloadLinkException(f"ERROR: {e.__class__.__name__}") from e
 
-    if "data" not in res:
-        raise DirectDownloadLinkException(f"ERROR: {res['statusText']}")
-    return f"https://drive.google.com/uc?id={res['data']}&export=download"
+    if collect_servers and isinstance(tg_link, str) and tg_link.startswith("http"):
+        display_title = f"{title} ({size_txt})" if size_txt else title
+        return {
+            "_link_only": True,
+            "source": "FilePress / FileBee",
+            "title": display_title,
+            "note": "Direct HTTP requires Cloudflare Turnstile or login.",
+            "links": [("Telegram Download", tg_link)],
+        }
+    raise DirectDownloadLinkException(
+        "ERROR: FilePress direct HTTP requires Cloudflare Turnstile or login"
+    )
 
 
 def sharer_scraper(url):

@@ -110,14 +110,30 @@ class _ServerSelection:
 
     async def pick(self, server_data):
         options = server_data.get("options") or []
+        extra_links = server_data.get("extra_links") or []
         prefix = f"ddlsel_{self.listener.mid}"
         buttons = ButtonMaker()
         lines = []
         for idx, opt in enumerate(options):
             num = idx + 1
             label = opt.get("label", f"Server {num}")
-            lines.append(f"<b>{num}.</b> {escape(label)}")
+            raw_url = str(opt.get("url") or "")
+            if (
+                raw_url.startswith(("http://", "https://"))
+                and opt.get("kind") != "pixeldrop_ref"
+            ):
+                lines.append(
+                    f'<b>{num}.</b> <a href="{escape(raw_url, quote=True)}">{escape(label)}</a>'
+                )
+            else:
+                lines.append(f"<b>{num}.</b> {escape(label)}")
             buttons.data_button(f"{num}. {label}"[:40], f"{prefix} {idx}")
+        for elabel, eurl in extra_links:
+            if eurl.startswith(("http://", "https://")):
+                lines.append(
+                    f'🔗 <a href="{escape(eurl, quote=True)}">{escape(elabel)}</a>'
+                )
+                buttons.url_button(elabel[:40], eurl, "footer")
         buttons.data_button("⚡ Auto (First Alive)", f"{prefix} auto", "footer")
         buttons.data_button("Cancel", f"{prefix} cancel", "footer")
 
@@ -590,6 +606,32 @@ class Mirror(TaskListener):
                     self.link = await sync_to_async(
                         direct_link_generator, self.link, collect
                     )
+                    if isinstance(self.link, dict) and self.link.get("_link_only"):
+                        info = self.link
+                        source = escape(str(info.get("source") or "Direct Link"))
+                        title = escape(str(info.get("title") or "").strip())
+                        note = escape(str(info.get("note") or "").strip())
+                        buttons = ButtonMaker()
+                        text = f"🌐 <u><b>{source}</b></u>\n"
+                        if title:
+                            text += f"\n📄 <b>File:</b> <code>{title[:160]}</code>"
+                        if note:
+                            text += f"\nℹ️ <i>{note}</i>"
+                        links = info.get("links") or []
+                        if links:
+                            text += "\n"
+                        for lbl, u in links:
+                            if u.startswith(("http://", "https://")):
+                                text += f'\n🔗 <a href="{escape(u, quote=True)}">{escape(lbl)}</a>'
+                                buttons.url_button(lbl[:40], u)
+                        await send_message(
+                            self.message,
+                            text,
+                            buttons.build_menu(1) if links else None,
+                        )
+                        await self.remove_from_same_dir()
+                        await delete_links(self.message)
+                        return
                     if isinstance(self.link, dict) and self.link.get("_server_select"):
                         server_data = self.link
                         sel_idx, cancelled = await _ServerSelection(self).pick(
