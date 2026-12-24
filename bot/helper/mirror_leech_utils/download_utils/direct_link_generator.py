@@ -1740,13 +1740,45 @@ def pixeldrain(url):
             raise DirectDownloadLinkException("ERROR: Direct link not found")
         try:
             response = get(
-                "https://cdn.pixeldrain.eu.cc/", allow_redirects=True, timeout=5
+                f"https://cdn.pixeldrain.eu.cc/{code}",
+                allow_redirects=True,
+                stream=True,
+                timeout=8,
             )
-            if response.status_code < 400 and response.url:
-                return f"{response.url.rstrip('/')}/{code}"
+            try:
+                ct = response.headers.get("content-type", "").lower()
+                if response.status_code < 400 and "text/html" not in ct:
+                    return response.url
+            finally:
+                response.close()
         except Exception:
             pass
-        return f"https://{host}/api/file/{code}?download"
+        fallback = f"https://{host}/api/file/{code}?download"
+        try:
+            res = get(
+                fallback,
+                headers={"Range": "bytes=0-0"},
+                allow_redirects=True,
+                stream=True,
+                timeout=10,
+            )
+            try:
+                ct = res.headers.get("content-type", "").lower()
+                if res.status_code in (404, 410):
+                    raise DirectDownloadLinkException(
+                        f"ERROR: PixelDrain returned HTTP {res.status_code}"
+                    )
+                if res.status_code < 400 and "text/html" in ct:
+                    raise DirectDownloadLinkException(
+                        "ERROR: PixelDrain returned an HTML page instead of a file"
+                    )
+            finally:
+                res.close()
+        except DirectDownloadLinkException:
+            raise
+        except Exception:
+            pass
+        return fallback
     except DirectDownloadLinkException:
         raise
     except Exception as e:
