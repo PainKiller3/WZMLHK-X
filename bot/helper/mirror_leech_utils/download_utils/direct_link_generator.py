@@ -492,6 +492,31 @@ def sourceforge(url):
     return durl
 
 
+def _transfer_it_node_name(node):
+    try:
+        from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+
+        k = node["k"].replace("-", "+").replace("_", "/") + "=="
+        kb = b64decode(k)
+        key = (
+            bytes(a ^ b for a, b in zip(kb[:16], kb[16:32]))
+            if len(kb) >= 32
+            else kb[:16]
+        )
+        ab = b64decode(node["a"].replace("-", "+").replace("_", "/") + "==")
+        raw = (
+            Cipher(algorithms.AES(key), modes.CBC(b"\x00" * 16))
+            .decryptor()
+            .update(ab)
+            .rstrip(b"\x00")
+        )
+        if raw.startswith(b"MEGA{"):
+            return loads(raw[4:].decode("utf-8", "ignore")).get("n", "")
+    except Exception:
+        pass
+    return ""
+
+
 def transfer_it(url):
     xh = urlparse(url).path.rstrip("/").rsplit("/", 1)[-1]
     api = "https://g.api.mega.co.nz/cs"
@@ -500,14 +525,21 @@ def transfer_it(url):
             info = session.post(
                 api, params={"x": xh}, json=[{"a": "xi", "xh": xh}]
             ).json()[0]
-            name = b64decode(
-                info["t"].replace("-", "+").replace("_", "/") + "=="
-            ).decode()
+            if not isinstance(info, dict) or "size" not in info:
+                raise ValueError("Invalid transfer metadata")
+            name = ""
+            if raw_t := info.get("t"):
+                name = b64decode(
+                    raw_t.replace("-", "+").replace("_", "/") + "=="
+                ).decode()
             if info["size"][1] == 1:
                 nodes = session.post(
                     api, params={"x": xh}, json=[{"a": "f", "c": 1, "r": 1}]
                 ).json()[0]["f"]
-                handle = next(n["h"] for n in nodes if not n["t"])
+                node = next(n for n in nodes if not n["t"])
+                handle = node["h"]
+                if not name:
+                    name = _transfer_it_node_name(node) or f"{xh}_{handle}"
             else:
                 handle = info["z"]
                 name = f"{xh}{handle}.zip"
